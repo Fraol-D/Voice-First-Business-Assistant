@@ -89,7 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isConfigured,
       signOut,
     }),
-    [user, session, isLoading, isConfigured, signOut]
+    [user, session, isLoading, signOut]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -142,7 +142,10 @@
     "tapToSpeak": "Tap to speak",
     "needsInput": "Needs input",
     "couldNotComplete": "Could not complete",
-    "recorded": "Recorded"
+    "recorded": "Recorded",
+    "answer": "Answer",
+    "cancelled": "Cancelled",
+    "cancelledMessage": "Cancelled."
   },
   "cards": {
     "saleRecorded": "Sale Recorded",

@@ -414,6 +414,55 @@ test("interpretText accepts the engine clarification shape", async () => {
   }
 });
 
+test("interpretText accepts clarification options and posts structured context when provided", async () => {
+  const previous = process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+  process.env.NEXT_PUBLIC_AI_ENGINE_URL = "https://ai.example.com";
+  const originalFetch = globalThis.fetch;
+  let requestBody: string | null = null;
+
+  globalThis.fetch = async (_input, init) => {
+    requestBody = typeof init?.body === "string" ? init.body : null;
+    return new Response(
+      JSON.stringify({
+        type: "clarification",
+        question: "Is 3000 birr the total for all 30 shoes, or 3000 birr per shoe?",
+        missing_fields: ["amount_scope"],
+        options: ["Total", "Each"],
+      }),
+      { status: 200 },
+    );
+  };
+
+  const context = {
+    original_text: "I sold 30 shoes for 3000 birr.",
+    previous_result: {
+      type: "clarification" as const,
+      missing_fields: ["amount_scope"],
+      question: "Is 3000 birr the total for all 30 shoes, or 3000 birr per shoe?",
+    },
+  };
+
+  try {
+    const result = await interpretText("Okay, per shoe", "en", context);
+    assert.deepEqual(JSON.parse(requestBody ?? "{}"), {
+      text: "Okay, per shoe",
+      language: "en",
+      context,
+    });
+    assert.equal(result.ok, true);
+    if (result.ok && result.data.type === "clarification") {
+      assert.deepEqual(result.data.options, ["Total", "Each"]);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous === undefined) {
+      delete process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+    } else {
+      process.env.NEXT_PUBLIC_AI_ENGINE_URL = previous;
+    }
+  }
+});
+
 test("interpretText does not reject a create_event whose date is null", async () => {
   const previous = process.env.NEXT_PUBLIC_AI_ENGINE_URL;
   process.env.NEXT_PUBLIC_AI_ENGINE_URL = "https://ai.example.com";

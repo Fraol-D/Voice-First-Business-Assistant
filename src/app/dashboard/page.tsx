@@ -135,7 +135,7 @@ export default function DashboardPage() {
   const router = useRouter();
 
   const [dashboardData, setDashboardData] = useState<DashboardResponse | null>(null);
-  const [isFetching, setIsFetching] = useState(true);
+  const [isFetching, setIsFetching] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
   const [previewMode, setPreviewMode] = useState(false);
@@ -171,18 +171,51 @@ export default function DashboardPage() {
   }, [user]);
 
   useEffect(() => {
-    if (!authLoading) {
-      if (isConfigured && !user) {
-        router.push("/login?next=/dashboard");
-        return;
-      }
-      if (user) {
-        fetchDashboardData();
-      } else {
-        setIsFetching(false);
-      }
+    if (authLoading) return;
+
+    if (isConfigured && !user) {
+      router.push("/login?next=/dashboard");
+      return;
     }
-  }, [authLoading, isConfigured, user, router, fetchDashboardData]);
+
+    if (!user) return;
+
+    let active = true;
+    const loadDashboard = async () => {
+      try {
+        const result = await getDashboardSummary();
+        if (!active) return;
+
+        if (result.ok) {
+          setDashboardData(result.data);
+          setFetchError(null);
+          setLastRefreshedAt(new Date());
+        } else {
+          const errorMsg =
+            result.status === 404
+              ? "Dashboard endpoint returned 404 Not Found. Please verify backend route alignment."
+              : result.message || "Unable to retrieve dashboard metrics.";
+          setFetchError(errorMsg);
+        }
+      } catch {
+        if (!active) return;
+        setFetchError("Could not reach backend service. Please check network connectivity.");
+      } finally {
+        if (active) {
+          setIsFetching(false);
+        }
+      }
+    };
+
+    void loadDashboard();
+
+    return () => {
+      active = false;
+    };
+  }, [authLoading, isConfigured, user, router]);
+
+  const isLoadingMetrics =
+    isFetching || (Boolean(user) && dashboardData === null && fetchError === null);
 
   // Loading skeleton state while authenticating
   if (authLoading) {
@@ -566,7 +599,7 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {isFetching && !previewMode ? (
+            {isLoadingMetrics && !previewMode ? (
               <div className="space-y-2 py-1">
                 <div className="h-7 w-28 bg-surface rounded animate-pulse" />
                 <div className="h-3 w-20 bg-surface rounded animate-pulse" />
@@ -614,7 +647,7 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {isFetching && !previewMode ? (
+            {isLoadingMetrics && !previewMode ? (
               <div className="space-y-2 py-1">
                 <div className="h-7 w-28 bg-surface rounded animate-pulse" />
                 <div className="h-3 w-20 bg-surface rounded animate-pulse" />
@@ -663,7 +696,7 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {isFetching && !previewMode ? (
+            {isLoadingMetrics && !previewMode ? (
               <div className="space-y-2 py-1">
                 <div className="h-7 w-28 bg-surface rounded animate-pulse" />
                 <div className="h-3 w-20 bg-surface rounded animate-pulse" />
@@ -713,7 +746,7 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {isFetching && !previewMode ? (
+            {isLoadingMetrics && !previewMode ? (
               <div className="space-y-2 py-1">
                 <div className="h-7 w-28 bg-surface rounded animate-pulse" />
                 <div className="h-3 w-20 bg-surface rounded animate-pulse" />
@@ -771,7 +804,7 @@ export default function DashboardPage() {
                 )}
               </div>
 
-              {isFetching && !previewMode ? (
+              {isLoadingMetrics && !previewMode ? (
                 <div className="space-y-3 pt-2">
                   {[1, 2].map((i) => (
                     <div
@@ -866,7 +899,7 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              {isFetching && !previewMode ? (
+              {isLoadingMetrics && !previewMode ? (
                 <div className="space-y-3 pt-2">
                   {[1, 2, 3].map((i) => (
                     <div
@@ -1014,7 +1047,7 @@ export default function DashboardPage() {
                 )}
               </div>
 
-              {isFetching && !previewMode ? (
+              {isLoadingMetrics && !previewMode ? (
                 <div className="space-y-3 pt-2">
                   {[1, 2, 3, 4].map((i) => (
                     <div

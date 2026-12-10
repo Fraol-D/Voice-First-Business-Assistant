@@ -1,28 +1,39 @@
 import type {
   CreateEventRequest,
   EventType,
+  InterpretContext,
   InterpretationEventData,
   InterpretationResult,
 } from "@/lib/api/types";
 
 /**
- * The engine keeps no session. Each follow-up resends this block.
- * A clarification response has only a question and missing fields.
+ * The engine keeps no session. Each follow-up resends this block and context.
+ * A clarification response has a question, missing fields, and optional choices.
  */
 export type PendingClarification = {
   originalText: string;
   question: string;
   missingFields: string[];
   priorAnswers: string[];
+  acceptedAnswers?: string[];
+  options?: string[];
 };
 
 const CONTINUATION_CLOSING =
   "Resolve the original request using the clarification answer.";
 
+export const DEFAULT_SCOPE_OPTIONS = ["Each", "Total"] as const;
+
+export const QUERY_ANSWER_BADGE_KEY = "assistant.answer";
+export const RECORDED_EVENT_BADGE_KEY = "assistant.recorded";
+export const CANCELLED_BADGE_KEY = "assistant.cancelled";
+
 export type PreparedInterpretation = {
   text: string;
   continues: PendingClarification | null;
   abandonedPending: boolean;
+  cancelledPending: boolean;
+  context: InterpretContext | null;
 };
 
 export type AssistantTurnResolution =
@@ -30,6 +41,7 @@ export type AssistantTurnResolution =
       action: "clarification";
       pending: PendingClarification;
       question: string;
+      options: string[];
     }
   | {
       action: "await_confirmation";
@@ -178,13 +190,95 @@ function isCorrection(normalized: string): boolean {
   );
 }
 
+const POLITE_PREFIX_RE =
+  /^(?:(?:okay|ok|yes|yeah|yep|sure|alright|right|cool|thanks|thank you)\s*[,!:.]?\s+)+/;
+
+const CANCEL_COMMAND_RE =
+  /^(?:(?:ok|okay|no|nope)\s*[,!:.]?\s+)?(?:cancel(?:\s+(?:it|this|that|please))?|never\s*mind(?:\s+please)?|stop(?:\s+(?:it|this|that|please))?|forget\s+(?:it|this|that)|abort|start\s+over|ሰርዝ)$/;
+
+const SCOPE_ANSWER_RE =
+  /^(?:(?:it is|it was|that is|that was|(?:the )?(?:price|cost|amount) (?:is|was))\s+)?(?:(?:for )?each(?:\s+(?:one|[a-z]+))?|apiece|a piece|per\s+(?!the\b|our\b|a\b|an\b|this\b|that\b|my\b|your\b)[a-z]+|(?:the |a )?unit (?:price|cost)|(?:the )?total(?:\s+(?:amount|price|cost))?(?:\s+for all(?:\s+\S+){0,3})?|in total|all together|altogether|for all(?:\s+\S+){0,3}|for both(?:\s+\S+){0,3}|all of them|combined)$/;
+
+export function isCancelCommand(text: string): boolean {
+  const normalized = normalizeUtterance(text).replace(/[.!?]+$/g, "").trim();
+  if (!normalized) return false;
+  return CANCEL_COMMAND_RE.test(normalized);
+}
+
+export function isScopeAnswer(text: string): boolean {
+  const normalized = normalizeUtterance(text);
+  if (!normalized || normalized.endsWith("?")) return false;
+  const stripped = normalized
+    .replace(POLITE_PREFIX_RE, "")
+    .replace(/[.!]+$/g, "")
+    .trim();
+  if (!stripped) return false;
+  return SCOPE_ANSWER_RE.test(stripped);
+}
+
+function normalizeOptions(
+  options: readonly string[] | null | undefined,
+): string[] {
+  if (!Array.isArray(options)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const option of options) {
+    if (typeof option !== "string") continue;
+    const trimmed = option.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+  }
+  return cleaned;
+}
+
+export function isScopeClarification(clarification: {
+  question: string;
+  missing_fields?: readonly string[];
+  missingFields?: readonly string[];
+}): boolean {
+  const fields = clarification.missing_fields ?? clarification.missingFields ?? [];
+  if (fields.some((field) => field.trim().toLowerCase() === "amount_scope")) {
+    return true;
+  }
+  const q = normalizeUtterance(clarification.question);
+  const hasTotalCue = /\b(total|for all)\b/.test(q);
+  const hasUnitCue = /\b(each|per\s+[a-z]+|unit\s+price)\b/.test(q);
+  return hasTotalCue && hasUnitCue;
+}
+
+export function resolveClarificationOptions(clarification: {
+  question: string;
+  missing_fields?: readonly string[];
+  missingFields?: readonly string[];
+  options?: readonly string[] | null;
+}): string[] {
+  const engineOptions = normalizeOptions(clarification.options);
+  if (engineOptions.length > 0) {
+    return engineOptions;
+  }
+  if (isScopeClarification(clarification)) {
+    return [...DEFAULT_SCOPE_OPTIONS];
+  }
+  return [];
+}
+
 function suppliesTransactionFacts(
   normalized: string,
   pending: PendingClarification,
 ): boolean {
   if (/\b\d{4}-\d{2}-\d{2}\b/.test(normalized)) return true;
   if (/\b(birr|etb|usd|dollar|dollars)\b/.test(normalized)) return true;
-  if (/\b(each|per unit|unit price|a piece|apiece)\b/.test(normalized)) return true;
+  if (isScopeAnswer(normalized)) return true;
+  if (
+    /\b(each|per unit|unit price|unit cost|a piece|apiece|per\s+(?!the\b|our\b|a\b|an\b|this\b|that\b|my\b|your\b)[a-z]+)\b/.test(
+      normalized,
+    )
+  ) {
+    return true;
+  }
   if (/\b(amount|quantity|qty|unit price|total)\b/.test(normalized) && /\d/.test(normalized)) {
     return true;
   }
@@ -261,6 +355,7 @@ export function isUnrelatedToPending(
   if (!normalized) return false;
   if (isClearlyDifferentTransaction(normalized, pending)) return true;
   if (isBusinessQuery(normalized)) return true;
+  if (isScopeAnswer(normalized)) return false;
   if (isSocialOrChatter(normalized) && !suppliesTransactionFacts(normalized, pending)) {
     return true;
   }
@@ -305,16 +400,41 @@ export function buildInterpretationText(
   ].join("\n");
 }
 
+export function buildInterpretationContext(
+  pending: PendingClarification,
+): InterpretContext {
+  return {
+    original_text: pending.originalText,
+    previous_result: {
+      type: "clarification",
+      missing_fields: [...pending.missingFields],
+      question: pending.question,
+    },
+  };
+}
+
 export function prepareInterpretationRequest(
   pending: PendingClarification | null,
   userText: string,
 ): PreparedInterpretation {
   const trimmed = userText.trim();
+  if (pending && isCancelCommand(trimmed)) {
+    return {
+      text: trimmed,
+      continues: null,
+      abandonedPending: true,
+      cancelledPending: true,
+      context: null,
+    };
+  }
+
   if (!pending || isUnrelatedToPending(trimmed, pending)) {
     return {
       text: trimmed,
       continues: null,
       abandonedPending: pending !== null,
+      cancelledPending: false,
+      context: null,
     };
   }
 
@@ -322,7 +442,25 @@ export function prepareInterpretationRequest(
     text: buildInterpretationText(pending, trimmed),
     continues: pending,
     abandonedPending: false,
+    cancelledPending: false,
+    context: buildInterpretationContext(pending),
   };
+}
+
+function clarificationMadeProgress(
+  previousMissing: readonly string[],
+  nextMissing: readonly string[],
+): boolean {
+  const nextSet = new Set(
+    nextMissing.map((field) => field.trim().toLowerCase()).filter(Boolean),
+  );
+  if (nextSet.size === 0 || nextSet.has("intent")) {
+    return false;
+  }
+  return previousMissing.some((field) => {
+    const normalized = field.trim().toLowerCase();
+    return normalized.length > 0 && !nextSet.has(normalized);
+  });
 }
 
 export function nextClarificationState(
@@ -330,20 +468,47 @@ export function nextClarificationState(
   userText: string,
   result: Extract<InterpretationResult, { type: "clarification" }>,
 ): PendingClarification {
+  const trimmed = userText.trim();
+  const options = resolveClarificationOptions(result);
+
   if (!previous) {
     return {
-      originalText: userText.trim(),
+      originalText: trimmed,
       question: result.question,
       missingFields: [...result.missing_fields],
       priorAnswers: [],
+      acceptedAnswers: [],
+      options,
     };
   }
 
+  const madeProgress = clarificationMadeProgress(
+    previous.missingFields,
+    result.missing_fields,
+  );
+
+  if (madeProgress) {
+    const baseAccepted = previous.acceptedAnswers ?? previous.priorAnswers;
+    const nextAccepted = trimmed ? [...baseAccepted, trimmed] : [...baseAccepted];
+    return {
+      originalText: previous.originalText,
+      question: result.question,
+      missingFields: [...result.missing_fields],
+      priorAnswers: [...nextAccepted],
+      acceptedAnswers: nextAccepted,
+      options,
+    };
+  }
+
+  const accepted = previous.acceptedAnswers ?? [];
+  const nextPrior = trimmed ? [...accepted, trimmed] : [...accepted];
   return {
     originalText: previous.originalText,
     question: result.question,
     missingFields: [...result.missing_fields],
-    priorAnswers: [...previous.priorAnswers, userText.trim()],
+    priorAnswers: nextPrior,
+    acceptedAnswers: [...accepted],
+    options,
   };
 }
 
@@ -401,6 +566,7 @@ export function resolveAssistantTurn(args: {
       action: "clarification",
       pending,
       question: args.interpretation.question,
+      options: pending.options ?? resolveClarificationOptions(args.interpretation),
     };
   }
 

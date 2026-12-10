@@ -23,6 +23,17 @@ export type QueryRequest = {
 
 export type InterpretationEventData = Record<string, string | number | null>;
 
+export type InterpretPreviousResult = {
+  type: "clarification";
+  missing_fields: string[];
+  question?: string;
+};
+
+export type InterpretContext = {
+  original_text: string;
+  previous_result?: InterpretPreviousResult;
+};
+
 export type InterpretationResult =
   | {
       type: "create_event";
@@ -37,6 +48,7 @@ export type InterpretationResult =
       type: "clarification";
       question: string;
       missing_fields: string[];
+      options?: string[];
     };
 
 export type EventRecord = {
@@ -70,6 +82,7 @@ export type ApiFailure = {
   message: string;
   code?: string;
   missing_fields?: string[];
+  options?: string[];
   status?: number;
 };
 

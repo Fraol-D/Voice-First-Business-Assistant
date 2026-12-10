@@ -12,11 +12,20 @@ import { formatAmount } from "@/lib/format";
 import { formatTranslation } from "@/lib/i18n";
 import {
   buildTextEventRequest,
+  CANCELLED_BADGE_KEY,
   confirmRecordedEvent,
+  DEFAULT_SCOPE_OPTIONS,
   eventDataForConfirmation,
+  isCancelCommand,
+  isScopeAnswer,
   isTextEventReady,
+  isUnrelatedToPending,
+  nextClarificationState,
   prepareInterpretationRequest,
+  QUERY_ANSWER_BADGE_KEY,
+  RECORDED_EVENT_BADGE_KEY,
   resolveAssistantTurn,
+  resolveClarificationOptions,
   type PendingClarification,
 } from "./clarification";
 
@@ -556,4 +565,300 @@ test("card headlines and summaries display single currency labels for ETB and ot
     formatTranslation("cards.saleHeadline", { quantity: 30, item: "shoes", amount: sale90k }, "am"),
     "30 shoes · 90,000 ETB",
   );
+});
+
+const scopeClarificationWithOptions: Extract<
+  InterpretationResult,
+  { type: "clarification" }
+> = {
+  type: "clarification",
+  question: "Is 3000 birr the total for all 30 shoes, or 3000 birr per shoe?",
+  missing_fields: ["amount_scope"],
+  options: ["Total", "Each"],
+};
+
+const scopeClarificationWithoutOptions: Extract<
+  InterpretationResult,
+  { type: "clarification" }
+> = {
+  type: "clarification",
+  question: "Is 3000 birr the total for all 30 shoes, or 3000 birr per shoe?",
+  missing_fields: ["amount_scope"],
+};
+
+test("maps engine clarification options and synthesizes Each/Total fallback for scope questions", () => {
+  const session: Session = { pending: null };
+  const withOptions = turn(
+    session,
+    "I sold 30 shoes for 3000 birr.",
+    scopeClarificationWithOptions,
+  );
+  assert.equal(withOptions.resolution.action, "clarification");
+  if (withOptions.resolution.action === "clarification") {
+    assert.deepEqual(withOptions.resolution.options, ["Total", "Each"]);
+    assert.deepEqual(session.pending?.options, ["Total", "Each"]);
+  }
+
+  const fallbackSession: Session = { pending: null };
+  const withoutOptions = turn(
+    fallbackSession,
+    "I sold 30 shoes for 3000 birr.",
+    scopeClarificationWithoutOptions,
+  );
+  assert.equal(withoutOptions.resolution.action, "clarification");
+  if (withoutOptions.resolution.action === "clarification") {
+    assert.deepEqual(withoutOptions.resolution.options, [...DEFAULT_SCOPE_OPTIONS]);
+  }
+
+  assert.deepEqual(
+    resolveClarificationOptions({
+      question: "Is 500 birr the total or per hat?",
+      missing_fields: ["amount"],
+    }),
+    ["Each", "Total"],
+  );
+
+  assert.deepEqual(
+    resolveClarificationOptions({
+      question: "How much was the sale?",
+      missing_fields: ["amount"],
+    }),
+    [],
+  );
+});
+
+test("clicking an option submits it as the clarification answer with continuation context", () => {
+  const session: Session = { pending: null };
+  turn(session, "I sold 30 shoes for 3000 birr.", scopeClarificationWithOptions);
+
+  const clicked = prepareInterpretationRequest(session.pending, "Each");
+  assert.equal(clicked.abandonedPending, false);
+  assert.equal(clicked.cancelledPending, false);
+  assert.equal(clicked.continues, session.pending);
+  assert.deepEqual(clicked.context, {
+    original_text: "I sold 30 shoes for 3000 birr.",
+    previous_result: {
+      type: "clarification",
+      missing_fields: ["amount_scope"],
+      question: scopeClarificationWithOptions.question,
+    },
+  });
+  assert.match(clicked.text, /User clarification answer: Each/);
+
+  const source = readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../components/assistant/assistant-workspace.tsx",
+    ),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /const handleClarificationOption = \(option: string\) => \{\s*void submitText\(option\);\s*\};/,
+  );
+  assert.match(source, /options:\s*resolution\.options/);
+});
+
+test("cancel commands clear pending clarification locally and treat later messages as brand-new", () => {
+  for (const phrase of [
+    "cancel",
+    "Cancel.",
+    "never mind",
+    "nevermind",
+    "Never mind!",
+    "stop",
+    "Stop!",
+    "forget it",
+  ]) {
+    assert.equal(isCancelCommand(phrase), true, phrase);
+
+    const session: Session = { pending: null };
+    turn(session, "I sold 30 shoes yesterday.", yesterdayClarification);
+    turn(session, "3000 birr each.", dateClarification);
+    assert.deepEqual(session.pending?.priorAnswers, ["3000 birr each."]);
+
+    const cancelled = prepareInterpretationRequest(session.pending, phrase);
+    assert.equal(cancelled.cancelledPending, true, phrase);
+    assert.equal(cancelled.continues, null, phrase);
+    assert.equal(cancelled.context, null, phrase);
+
+    // Local cancellation clears pending state without calling the engine.
+    session.pending = null;
+
+    const fresh = prepareInterpretationRequest(
+      session.pending,
+      "I bought 5 hats for 100 ETB each.",
+    );
+    assert.equal(fresh.cancelledPending, false);
+    assert.equal(fresh.abandonedPending, false);
+    assert.equal(fresh.continues, null);
+    assert.equal(fresh.context, null);
+    assert.equal(fresh.text, "I bought 5 hats for 100 ETB each.");
+    assert.equal(fresh.text.includes("shoes"), false);
+    assert.equal(fresh.text.includes("3000"), false);
+  }
+
+  assert.equal(isCancelCommand("I bought 5 hats for 100 ETB each."), false);
+  assert.equal(isCancelCommand("I sold a stop sign for 500 birr."), false);
+  assert.equal(isCancelCommand("Okay, per shoe"), false);
+});
+
+test("failed clarification answers replace rather than accumulate prior failed answers", () => {
+  const session: Session = { pending: null };
+  turn(session, "I sold 30 shoes for 3000 birr.", scopeClarificationWithOptions);
+
+  turn(session, "maybe", scopeClarificationWithOptions);
+  assert.deepEqual(session.pending?.priorAnswers, ["maybe"]);
+
+  turn(session, "not sure", scopeClarificationWithOptions);
+  assert.deepEqual(session.pending?.priorAnswers, ["not sure"]);
+
+  turn(session, "hmm", scopeClarificationWithOptions);
+  assert.deepEqual(session.pending?.priorAnswers, ["hmm"]);
+
+  // Multi-field progress keeps accepted answers while replacing failed retries.
+  const multi: Session = { pending: null };
+  turn(multi, "I sold 30 shoes yesterday.", yesterdayClarification);
+  turn(multi, "3000 birr each.", dateClarification);
+  assert.deepEqual(multi.pending?.priorAnswers, ["3000 birr each."]);
+
+  turn(multi, "sometime last week", dateClarification);
+  assert.deepEqual(multi.pending?.priorAnswers, [
+    "3000 birr each.",
+    "sometime last week",
+  ]);
+
+  turn(multi, "last tuesday", dateClarification);
+  assert.deepEqual(multi.pending?.priorAnswers, [
+    "3000 birr each.",
+    "last tuesday",
+  ]);
+
+  // Direct call with a manually constructed pending object replaces priorAnswers on failure.
+  const replaced = nextClarificationState(
+    {
+      originalText: "I sold 30 shoes for 3000 birr.",
+      question: scopeClarificationWithOptions.question,
+      missingFields: ["amount_scope"],
+      priorAnswers: ["old failed attempt"],
+    },
+    "new failed attempt",
+    scopeClarificationWithOptions,
+  );
+  assert.deepEqual(replaced.priorAnswers, ["new failed attempt"]);
+});
+
+test("scope replies like 'Okay, per shoe' continue a pending sale instead of abandoning it", () => {
+  const session: Session = { pending: null };
+  turn(session, "I sold 30 shoes for 3000 birr.", scopeClarificationWithOptions);
+
+  const scopeReplies = [
+    "Okay, per shoe",
+    "per shoe",
+    "each",
+    "Each",
+    "total",
+    "Total",
+    "for all",
+    "for all 30 shoes",
+    "It is the unit price",
+    "It's the unit price",
+    "Ok, total",
+    "Sure, per shoe",
+  ];
+
+  for (const reply of scopeReplies) {
+    assert.equal(isScopeAnswer(reply), true, reply);
+    assert.equal(
+      isUnrelatedToPending(reply, session.pending!),
+      false,
+      reply,
+    );
+
+    const prepared = prepareInterpretationRequest(session.pending, reply);
+    assert.equal(prepared.abandonedPending, false, reply);
+    assert.equal(prepared.cancelledPending, false, reply);
+    assert.equal(prepared.continues, session.pending, reply);
+    assert.deepEqual(prepared.context, {
+      original_text: "I sold 30 shoes for 3000 birr.",
+      previous_result: {
+        type: "clarification",
+        missing_fields: ["amount_scope"],
+        question: scopeClarificationWithOptions.question,
+      },
+    });
+    assert.match(
+      prepared.text,
+      /^Original user statement: I sold 30 shoes for 3000 birr\./,
+    );
+    assert.match(
+      prepared.text,
+      new RegExp(
+        `User clarification answer: ${reply.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+      ),
+    );
+  }
+});
+
+test("local engine resolves 'Okay, per shoe' continuation to the 90000 ETB sale", (t) => {
+  const session: Session = { pending: null };
+  turn(session, "I sold 30 shoes for 3000 birr.", scopeClarificationWithOptions);
+  const prepared = prepareInterpretationRequest(session.pending, "Okay, per shoe");
+
+  const observed = interpretWithLocalEngine(prepared.text);
+  if (!observed) {
+    t.skip("local AI engine interpreter is not available");
+    return;
+  }
+
+  assert.deepEqual(observed, saleEvent);
+});
+
+test("query answers use the Answer badge in all locales and never Recorded", () => {
+  assert.equal(QUERY_ANSWER_BADGE_KEY, "assistant.answer");
+  assert.equal(RECORDED_EVENT_BADGE_KEY, "assistant.recorded");
+  assert.equal(CANCELLED_BADGE_KEY, "assistant.cancelled");
+  assert.notEqual(QUERY_ANSWER_BADGE_KEY, RECORDED_EVENT_BADGE_KEY);
+
+  assert.equal(formatTranslation("assistant.answer", undefined, "en"), "Answer");
+  assert.notEqual(
+    formatTranslation("assistant.answer", undefined, "en"),
+    formatTranslation("assistant.recorded", undefined, "en"),
+  );
+
+  const amAnswer = formatTranslation("assistant.answer", undefined, "am");
+  const amRecorded = formatTranslation("assistant.recorded", undefined, "am");
+  assert.notEqual(amAnswer, "assistant.answer");
+  assert.ok(amAnswer.trim().length > 0);
+  assert.notEqual(amAnswer, amRecorded);
+
+  assert.equal(formatTranslation("assistant.cancelled", undefined, "en"), "Cancelled");
+  const amCancelled = formatTranslation("assistant.cancelled", undefined, "am");
+  assert.notEqual(amCancelled, "assistant.cancelled");
+  assert.ok(amCancelled.trim().length > 0);
+
+  const source = readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../components/assistant/assistant-workspace.tsx",
+    ),
+    "utf8",
+  );
+  const queryStart = source.indexOf("const queryResult = await queryBusiness");
+  const queryEnd = source.indexOf("} finally {", queryStart);
+  const querySection = source.slice(queryStart, queryEnd);
+
+  assert.ok(queryStart > 0 && queryEnd > queryStart);
+  assert.match(querySection, /badge:\s*t\(QUERY_ANSWER_BADGE_KEY\)/);
+  assert.equal(querySection.includes("assistant.recorded"), false);
+  assert.equal(querySection.includes("RECORDED_EVENT_BADGE_KEY"), false);
+
+  // Local cancel clears pending state without calling interpretText
+  const submitStart = source.indexOf("async function submitText");
+  const interpretCall = source.indexOf("await interpretText", submitStart);
+  const cancelSection = source.slice(submitStart, interpretCall);
+  assert.match(cancelSection, /prepared\.cancelledPending/);
+  assert.match(cancelSection, /setPendingClarification\(null\)/);
+  assert.match(cancelSection, /CANCELLED_BADGE_KEY/);
+  assert.match(source, /handleCancelClarification/);
 });

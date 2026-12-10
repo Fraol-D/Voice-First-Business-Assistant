@@ -142,7 +142,10 @@
     "tapToSpeak": "ለመናገር ይጫኑ",
     "needsInput": "ግቤት ያስፈልጋል",
     "couldNotComplete": "ማጠናቀቅ አልተቻለም",
-    "recorded": "ተመዝግቧል"
+    "recorded": "ተመዝግቧል",
+    "answer": "መልስ",
+    "cancelled": "ተሰርዟል",
+    "cancelledMessage": "ተሰርዟል።"
   },
   "cards": {
     "saleRecorded": "ሽያጭ ተመዝግቧል",

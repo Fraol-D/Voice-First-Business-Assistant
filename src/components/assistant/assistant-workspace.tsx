@@ -18,10 +18,14 @@ import type {
 } from "@/lib/api/types";
 import {
   buildTextEventRequest,
+  CANCELLED_BADGE_KEY,
   confirmRecordedEvent,
   isTextEventReady,
   prepareInterpretationRequest,
+  QUERY_ANSWER_BADGE_KEY,
+  RECORDED_EVENT_BADGE_KEY,
   resolveAssistantTurn,
+  resolveClarificationOptions,
   type PendingClarification,
 } from "@/lib/assistant/clarification";
 import { MVP_BUSINESS_ID } from "@/lib/config";
@@ -223,6 +227,9 @@ export function AssistantWorkspace() {
   const [pendingEvent, setPendingEvent] = useState<PendingEvent | null>(null);
   const [pendingClarification, setPendingClarification] =
     useState<PendingClarification | null>(null);
+  const [activeClarificationId, setActiveClarificationId] = useState<
+    string | null
+  >(null);
 
   const [manualEventType, setManualEventType] = useState<EventType>("sale");
   const [manualItem, setManualItem] = useState("");
@@ -358,11 +365,30 @@ export function AssistantWorkspace() {
         trimmed,
       );
 
-      if (prepared.abandonedPending) {
+      if (prepared.cancelledPending) {
         setPendingClarification(null);
+        setActiveClarificationId(null);
+        pushFeed({
+          id: nextId("cancelled"),
+          kind: "assistant-note",
+          badge: t(CANCELLED_BADGE_KEY),
+          tone: "answer",
+          text: t("assistant.cancelledMessage"),
+          timestamp: t("common.justNow"),
+        });
+        return;
       }
 
-      const result = await interpretText(prepared.text, locale);
+      if (prepared.abandonedPending) {
+        setPendingClarification(null);
+        setActiveClarificationId(null);
+      }
+
+      const result = await interpretText(
+        prepared.text,
+        locale,
+        prepared.context,
+      );
 
       if (!result.ok) {
         if (result.kind === "clarification") {
@@ -370,7 +396,11 @@ export function AssistantWorkspace() {
             id: nextId("clarification"),
             kind: "assistant-clarification",
             question: result.message,
-            options: [],
+            options: resolveClarificationOptions({
+              question: result.message,
+              missing_fields: result.missing_fields,
+              options: result.options,
+            }),
             timestamp: t("assistant.needsInput"),
           });
         } else {
@@ -394,13 +424,15 @@ export function AssistantWorkspace() {
       });
 
       if (resolution.action === "clarification") {
+        const clarificationId = nextId("clarification");
         setPendingClarification(resolution.pending);
+        setActiveClarificationId(clarificationId);
 
         pushFeed({
-          id: nextId("clarification"),
+          id: clarificationId,
           kind: "assistant-clarification",
           question: resolution.question,
-          options: [],
+          options: resolution.options,
           timestamp: t("assistant.needsInput"),
         });
 
@@ -408,6 +440,7 @@ export function AssistantWorkspace() {
       }
 
       setPendingClarification(null);
+      setActiveClarificationId(null);
 
       if (resolution.action === "await_confirmation") {
         const event = pendingEventFromInterpretation(
@@ -447,7 +480,11 @@ export function AssistantWorkspace() {
             id: nextId("clarification"),
             kind: "assistant-clarification",
             question: queryResult.message,
-            options: [],
+            options: resolveClarificationOptions({
+              question: queryResult.message,
+              missing_fields: queryResult.missing_fields,
+              options: queryResult.options,
+            }),
             timestamp: t("assistant.needsInput"),
           });
         } else {
@@ -467,7 +504,7 @@ export function AssistantWorkspace() {
       pushFeed({
         id: nextId("answer"),
         kind: "assistant-note",
-        badge: t("assistant.recorded"),
+        badge: t(QUERY_ANSWER_BADGE_KEY),
         tone: "answer",
         text: queryResult.data.message,
         timestamp: t("common.justNow"),
@@ -491,12 +528,21 @@ export function AssistantWorkspace() {
   };
 
   const handleClarificationOption = (option: string) => {
-    setInputText(option);
+    void submitText(option);
+  };
 
-    if (inputRef.current) {
-      inputRef.current.value = option;
-      inputRef.current.focus();
-    }
+  const handleCancelClarification = () => {
+    if (busyRef.current || !pendingClarification) return;
+    setPendingClarification(null);
+    setActiveClarificationId(null);
+    pushFeed({
+      id: nextId("cancelled"),
+      kind: "assistant-note",
+      badge: t(CANCELLED_BADGE_KEY),
+      tone: "answer",
+      text: t("assistant.cancelledMessage"),
+      timestamp: t("common.justNow"),
+    });
   };
 
   function buildManualEvent(): PendingEvent | { error: string } {
@@ -690,6 +736,7 @@ export function AssistantWorkspace() {
       setFormError(built.error);
       setPendingEvent(null);
       setPendingClarification(null);
+      setActiveClarificationId(null);
       return;
     }
 
@@ -718,7 +765,11 @@ export function AssistantWorkspace() {
             id: nextId("clarification"),
             kind: "assistant-clarification",
             question: result.message,
-            options: result.missing_fields ?? [],
+            options: resolveClarificationOptions({
+              question: result.message,
+              missing_fields: result.missing_fields,
+              options: result.options,
+            }),
             timestamp: t("assistant.needsInput"),
           });
         }
@@ -730,7 +781,7 @@ export function AssistantWorkspace() {
         pushFeed({
           id: nextId("event"),
           kind: "assistant-note",
-          badge: t("assistant.recorded"),
+          badge: t(RECORDED_EVENT_BADGE_KEY),
           tone: "answer",
           text: result.data.message,
           timestamp: t("common.justNow"),
@@ -999,6 +1050,10 @@ export function AssistantWorkspace() {
             }
 
             if (item.kind === "assistant-clarification") {
+              const isActiveClarification =
+                pendingClarification !== null &&
+                item.id === activeClarificationId;
+
               return (
                 <div
                   key={item.id}
@@ -1007,7 +1062,17 @@ export function AssistantWorkspace() {
                   <ClarificationCard
                     question={item.question}
                     options={item.options}
-                    onSelectOption={handleClarificationOption}
+                    onSelectOption={
+                      isActiveClarification
+                        ? handleClarificationOption
+                        : undefined
+                    }
+                    onCancel={
+                      isActiveClarification
+                        ? handleCancelClarification
+                        : undefined
+                    }
+                    disabled={busy || !isActiveClarification}
                     timestamp={item.timestamp}
                   />
                 </div>

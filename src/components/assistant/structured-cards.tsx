@@ -93,6 +93,8 @@ export interface ClarificationCardProps {
   question: string;
   options: string[];
   onSelectOption?: (option: string) => void;
+  onCancel?: () => void;
+  disabled?: boolean;
   timestamp?: string;
 }
 
@@ -100,10 +102,13 @@ export function ClarificationCard({
   question,
   options,
   onSelectOption,
+  onCancel,
+  disabled = false,
   timestamp,
 }: ClarificationCardProps) {
   const { t } = useTranslation();
   const resolvedTimestamp = timestamp ?? t("assistant.needsInput");
+  const hasActions = options.length > 0 || Boolean(onCancel);
 
   return (
     <div className="assistant-card w-full">
@@ -116,18 +121,31 @@ export function ClarificationCard({
       <p className="text-sm sm:text-base text-foreground font-inter mb-3 leading-relaxed break-words">
         {question}
       </p>
-      <div className="flex flex-wrap gap-2 pt-1">
-        {options.map((option) => (
-          <button
-            key={option}
-            type="button"
-            onClick={() => onSelectOption?.(option)}
-            className="card-option-btn min-h-[44px] px-4 py-2.5 active:scale-95 touch-manipulation break-words text-left"
-          >
-            {option}
-          </button>
-        ))}
-      </div>
+      {hasActions ? (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {options.map((option) => (
+            <button
+              key={option}
+              type="button"
+              disabled={disabled}
+              onClick={() => onSelectOption?.(option)}
+              className="card-option-btn min-h-[44px] px-4 py-2.5 active:scale-95 touch-manipulation break-words text-left disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {option}
+            </button>
+          ))}
+          {onCancel ? (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={onCancel}
+              className="inline-flex items-center justify-center rounded-full border border-border px-4 py-2.5 min-h-[44px] text-xs font-medium text-muted hover:text-foreground hover:border-border-strong transition-colors active:scale-95 touch-manipulation cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {t("common.cancel")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

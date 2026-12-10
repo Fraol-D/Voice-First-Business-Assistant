@@ -9,6 +9,7 @@ import type {
   CreateEventSuccess,
   DashboardResponse,
   HealthSuccess,
+  InterpretContext,
   InterpretationResult,
   QueryRequest,
   QuerySuccess,
@@ -58,6 +59,7 @@ type ErrorPayload = {
   message?: string;
   detail?: string;
   missing_fields?: unknown;
+  options?: unknown;
   error?: {
     code?: string;
     message?: string;
@@ -104,11 +106,17 @@ function isInterpretationResult(value: unknown): value is InterpretationResult {
     return typeof payload.query === "string" && payload.query.trim().length > 0;
   }
   if (payload.type === "clarification") {
+    const validOptions =
+      payload.options === undefined ||
+      payload.options === null ||
+      (Array.isArray(payload.options) &&
+        payload.options.every((option) => typeof option === "string"));
     return (
       typeof payload.question === "string" &&
       payload.question.trim().length > 0 &&
       Array.isArray(payload.missing_fields) &&
-      payload.missing_fields.every((field) => typeof field === "string")
+      payload.missing_fields.every((field) => typeof field === "string") &&
+      validOptions
     );
   }
   return false;
@@ -119,6 +127,7 @@ function failureFromPayload(
   httpStatus: number,
 ): ApiFailure {
   const missing = asStringArray(payload?.missing_fields);
+  const options = asStringArray(payload?.options);
   const code =
     payload?.error?.code ??
     (httpStatus === 401
@@ -145,6 +154,7 @@ function failureFromPayload(
     message,
     code,
     missing_fields: missing,
+    ...(options ? { options } : {}),
     status: httpStatus,
   };
 }
@@ -307,6 +317,7 @@ export async function request<T = unknown>(
 export async function interpretText(
   text: string,
   language: string,
+  context?: InterpretContext | null,
 ): Promise<ApiResult<InterpretationResult>> {
   const baseUrl = getAiEngineUrl();
   if (!baseUrl) {
@@ -321,7 +332,9 @@ export async function interpretText(
         Accept: "application/json",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ text, language }),
+      body: JSON.stringify(
+        context ? { text, language, context } : { text, language },
+      ),
     });
   } catch {
     return { ok: false, kind: "network", message: AI_CONNECTIVITY_MESSAGE };
@@ -338,6 +351,18 @@ export async function interpretText(
       message: "The AI engine returned an unexpected interpretation response.",
       status: response.status,
     };
+  }
+  if (
+    body.type === "clarification" &&
+    "options" in body &&
+    (body as { options?: unknown }).options === null
+  ) {
+    const sanitized: InterpretationResult = {
+      type: "clarification",
+      question: body.question,
+      missing_fields: body.missing_fields,
+    };
+    return { ok: true, data: sanitized, status: response.status };
   }
   return { ok: true, data: body, status: response.status };
 }
