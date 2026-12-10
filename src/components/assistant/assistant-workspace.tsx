@@ -527,6 +527,17 @@ export function AssistantWorkspace() {
     void submitText(rawVal || inputText);
   };
 
+  // Fallback voice transcripts reuse the typed-message path (interpret -> confirm).
+  const handleVoiceTranscript = (text: string) => {
+    void submitText(text);
+  };
+
+  const focusTextInput = () => {
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+  };
+
   const handleClarificationOption = (option: string) => {
     void submitText(option);
   };
@@ -1159,10 +1170,14 @@ export function AssistantWorkspace() {
             />
 
             <div
-              className="flex h-10 w-10 shrink-0 items-center justify-center"
-              aria-label="Voxide voice control"
+              className="relative flex h-10 w-10 shrink-0 items-center justify-center"
+              aria-label={t("voice.controlLabel")}
             >
-              <AssistantVoiceControl />
+              <AssistantVoiceControl
+                onTranscript={handleVoiceTranscript}
+                onFallbackError={focusTextInput}
+                disabled={busy}
+              />
             </div>
 
             <button
