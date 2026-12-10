@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CREATE_EVENT_TIMEOUT_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   createEvent,
   queryBusiness,
   healthCheck,
@@ -520,5 +522,249 @@ test("request returns NOT_FOUND code on 404 response", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("interpretText preserves reply_kind 'info' and ignores null or unknown reply_kind values safely", async () => {
+  const previous = process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+  process.env.NEXT_PUBLIC_AI_ENGINE_URL = "https://ai.example.com";
+  const originalFetch = globalThis.fetch;
+
+  try {
+    // reply_kind: "info" with options: null
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          type: "clarification",
+          question: "Hi! I'm Meri, your business assistant.",
+          missing_fields: ["intent"],
+          options: null,
+          reply_kind: "info",
+        }),
+        { status: 200 },
+      );
+
+    const infoResult = await interpretText("Hi, how are you?", "en");
+    assert.equal(infoResult.ok, true);
+    if (infoResult.ok && infoResult.data.type === "clarification") {
+      assert.deepEqual(infoResult.data, {
+        type: "clarification",
+        question: "Hi! I'm Meri, your business assistant.",
+        missing_fields: ["intent"],
+        reply_kind: "info",
+      });
+    }
+
+    // reply_kind: null and unknown values are ignored safely without rejecting
+    for (const rawReplyKind of [null, "unknown_future_kind", 123]) {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            type: "clarification",
+            question: "How much was the sale?",
+            missing_fields: ["amount"],
+            reply_kind: rawReplyKind,
+          }),
+          { status: 200 },
+        );
+
+      const res = await interpretText("I sold 3 shoes.", "en");
+      assert.equal(res.ok, true, `Expected ok for reply_kind=${JSON.stringify(rawReplyKind)}`);
+      if (res.ok && res.data.type === "clarification") {
+        assert.equal("reply_kind" in res.data, false);
+        assert.deepEqual(res.data, {
+          type: "clarification",
+          question: "How much was the sale?",
+          missing_fields: ["amount"],
+        });
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous === undefined) {
+      delete process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+    } else {
+      process.env.NEXT_PUBLIC_AI_ENGINE_URL = previous;
+    }
+  }
+});
+
+test("ApiFailure clarification paths preserve reply_kind 'info' and ignore unknown values safely", async () => {
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          status: "needs_clarification",
+          message: "Profit calculation is not supported yet.",
+          missing_fields: ["intent"],
+          reply_kind: "info",
+        }),
+        { status: 200 },
+      );
+
+    const infoFailure = await queryBusiness(
+      {
+        business_id: "business_123",
+        language: "en",
+        query: "What is my profit?",
+      },
+      { Authorization: "Bearer valid-jwt-token" },
+    );
+
+    assert.equal(infoFailure.ok, false);
+    if (!infoFailure.ok) {
+      assert.equal(infoFailure.kind, "clarification");
+      assert.equal(infoFailure.reply_kind, "info");
+      assert.deepEqual(infoFailure.missing_fields, ["intent"]);
+    }
+
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          status: "needs_clarification",
+          message: "How much was the sale?",
+          missing_fields: ["amount"],
+          reply_kind: "unexpected",
+        }),
+        { status: 200 },
+      );
+
+    const unknownFailure = await queryBusiness(
+      {
+        business_id: "business_123",
+        language: "en",
+        query: "Sold shoes",
+      },
+      { Authorization: "Bearer valid-jwt-token" },
+    );
+
+    assert.equal(unknownFailure.ok, false);
+    if (!unknownFailure.ok) {
+      assert.equal(unknownFailure.kind, "clarification");
+      assert.equal("reply_kind" in unknownFailure, false);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("createEvent maps request timeout to a retry-able TIMEOUT failure without auto-retrying POST", async () => {
+  assert.ok(Number.isFinite(DEFAULT_REQUEST_TIMEOUT_MS) && DEFAULT_REQUEST_TIMEOUT_MS > 0);
+  assert.ok(Number.isFinite(CREATE_EVENT_TIMEOUT_MS) && CREATE_EVENT_TIMEOUT_MS > 0);
+
+  let fetchCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    fetchCalls += 1;
+    return await new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        reject(err);
+        return;
+      }
+      signal?.addEventListener(
+        "abort",
+        () => {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        },
+        { once: true },
+      );
+    });
+  };
+
+  try {
+    const result = await createEvent(
+      {
+        business_id: "business_123",
+        language: "en",
+        event_type: "sale",
+        data: { item: "shoes", quantity: 3, amount: 9600, currency: "ETB" },
+      },
+      { Authorization: "Bearer valid-jwt-token" },
+      { timeoutMs: 25 },
+    );
+
+    assert.equal(fetchCalls, 1, "POST without Idempotency-Key must not auto-retry");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.kind, "network");
+      assert.equal(result.code, "TIMEOUT");
+      assert.match(result.message, /timed out/i);
+      assert.match(result.message, /try again/i);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("request maps request timeout to TIMEOUT and respects external AbortSignal without retrying", async () => {
+  let fetchCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    fetchCalls += 1;
+    return await new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        reject(err);
+        return;
+      }
+      signal?.addEventListener(
+        "abort",
+        () => {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        },
+        { once: true },
+      );
+    });
+  };
+
+  try {
+    const timedOut = await request({
+      path: "/api/v1/health",
+      method: "GET",
+      requiresAuth: false,
+      timeoutMs: 20,
+    });
+    assert.equal("ok" in timedOut, true);
+    if ("ok" in timedOut) {
+      assert.equal(timedOut.ok, false);
+      assert.equal(timedOut.kind, "network");
+      assert.equal(timedOut.code, "TIMEOUT");
+      assert.match(timedOut.message, /timed out/i);
+    }
+
+    const externalController = new AbortController();
+    externalController.abort();
+    const externallyAborted = await createEvent(
+      {
+        business_id: "business_123",
+        language: "en",
+        event_type: "sale",
+        data: { item: "shoes", quantity: 1, amount: 3200, currency: "ETB" },
+      },
+      { Authorization: "Bearer valid-jwt-token" },
+      { timeoutMs: 5_000, signal: externalController.signal },
+    );
+    assert.equal(externallyAborted.ok, false);
+    if (!externallyAborted.ok) {
+      assert.equal(externallyAborted.kind, "network");
+      assert.notEqual(externallyAborted.code, "TIMEOUT");
+    }
+    assert.equal(fetchCalls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
 

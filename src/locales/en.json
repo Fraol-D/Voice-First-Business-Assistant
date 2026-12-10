@@ -178,7 +178,7 @@
     "dateLabel": "Date: {date}",
     "edit": "Edit",
     "confirmRecord": "Confirm Record",
-    "recordingInProgress": "Recording…",
+    "recordingInProgress": "Saving…",
     "eventType": "Event type",
     "types": {
       "sale": "Sale",

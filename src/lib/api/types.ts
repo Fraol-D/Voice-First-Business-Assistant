@@ -34,6 +34,8 @@ export type InterpretContext = {
   previous_result?: InterpretPreviousResult;
 };
 
+export type ClarificationReplyKind = "info";
+
 export type InterpretationResult =
   | {
       type: "create_event";
@@ -49,6 +51,7 @@ export type InterpretationResult =
       question: string;
       missing_fields: string[];
       options?: string[];
+      reply_kind?: ClarificationReplyKind;
     };
 
 export type EventRecord = {
@@ -83,6 +86,7 @@ export type ApiFailure = {
   code?: string;
   missing_fields?: string[];
   options?: string[];
+  reply_kind?: ClarificationReplyKind;
   status?: number;
 };
 

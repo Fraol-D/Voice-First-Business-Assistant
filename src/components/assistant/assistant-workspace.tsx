@@ -20,6 +20,7 @@ import {
   buildTextEventRequest,
   CANCELLED_BADGE_KEY,
   confirmRecordedEvent,
+  isInformationalReply,
   isTextEventReady,
   prepareInterpretationRequest,
   QUERY_ANSWER_BADGE_KEY,
@@ -392,17 +393,36 @@ export function AssistantWorkspace() {
 
       if (!result.ok) {
         if (result.kind === "clarification") {
-          pushFeed({
-            id: nextId("clarification"),
-            kind: "assistant-clarification",
-            question: result.message,
-            options: resolveClarificationOptions({
+          if (
+            isInformationalReply({
               question: result.message,
               missing_fields: result.missing_fields,
-              options: result.options,
-            }),
-            timestamp: t("assistant.needsInput"),
-          });
+              reply_kind: result.reply_kind,
+            })
+          ) {
+            setPendingClarification(null);
+            setActiveClarificationId(null);
+            pushFeed({
+              id: nextId("answer"),
+              kind: "assistant-note",
+              badge: t(QUERY_ANSWER_BADGE_KEY),
+              tone: "answer",
+              text: result.message,
+              timestamp: t("common.justNow"),
+            });
+          } else {
+            pushFeed({
+              id: nextId("clarification"),
+              kind: "assistant-clarification",
+              question: result.message,
+              options: resolveClarificationOptions({
+                question: result.message,
+                missing_fields: result.missing_fields,
+                options: result.options,
+              }),
+              timestamp: t("assistant.needsInput"),
+            });
+          }
         } else {
           pushFeed({
             id: nextId("error"),
@@ -442,6 +462,18 @@ export function AssistantWorkspace() {
       setPendingClarification(null);
       setActiveClarificationId(null);
 
+      if (resolution.action === "info") {
+        pushFeed({
+          id: nextId("answer"),
+          kind: "assistant-note",
+          badge: t(QUERY_ANSWER_BADGE_KEY),
+          tone: "answer",
+          text: resolution.text,
+          timestamp: t("common.justNow"),
+        });
+        return;
+      }
+
       if (resolution.action === "await_confirmation") {
         const event = pendingEventFromInterpretation(
           resolution.eventType,
@@ -476,17 +508,34 @@ export function AssistantWorkspace() {
 
       if (!queryResult.ok) {
         if (queryResult.kind === "clarification") {
-          pushFeed({
-            id: nextId("clarification"),
-            kind: "assistant-clarification",
-            question: queryResult.message,
-            options: resolveClarificationOptions({
+          if (
+            isInformationalReply({
               question: queryResult.message,
               missing_fields: queryResult.missing_fields,
-              options: queryResult.options,
-            }),
-            timestamp: t("assistant.needsInput"),
-          });
+              reply_kind: queryResult.reply_kind,
+            })
+          ) {
+            pushFeed({
+              id: nextId("answer"),
+              kind: "assistant-note",
+              badge: t(QUERY_ANSWER_BADGE_KEY),
+              tone: "answer",
+              text: queryResult.message,
+              timestamp: t("common.justNow"),
+            });
+          } else {
+            pushFeed({
+              id: nextId("clarification"),
+              kind: "assistant-clarification",
+              question: queryResult.message,
+              options: resolveClarificationOptions({
+                question: queryResult.message,
+                missing_fields: queryResult.missing_fields,
+                options: queryResult.options,
+              }),
+              timestamp: t("assistant.needsInput"),
+            });
+          }
         } else {
           pushFeed({
             id: nextId("error"),
@@ -772,17 +821,36 @@ export function AssistantWorkspace() {
         setFormError(result.message);
 
         if (result.kind === "clarification") {
-          pushFeed({
-            id: nextId("clarification"),
-            kind: "assistant-clarification",
-            question: result.message,
-            options: resolveClarificationOptions({
+          if (
+            isInformationalReply({
               question: result.message,
               missing_fields: result.missing_fields,
-              options: result.options,
-            }),
-            timestamp: t("assistant.needsInput"),
-          });
+              reply_kind: result.reply_kind,
+            })
+          ) {
+            setPendingClarification(null);
+            setActiveClarificationId(null);
+            pushFeed({
+              id: nextId("answer"),
+              kind: "assistant-note",
+              badge: t(QUERY_ANSWER_BADGE_KEY),
+              tone: "answer",
+              text: result.message,
+              timestamp: t("common.justNow"),
+            });
+          } else {
+            pushFeed({
+              id: nextId("clarification"),
+              kind: "assistant-clarification",
+              question: result.message,
+              options: resolveClarificationOptions({
+                question: result.message,
+                missing_fields: result.missing_fields,
+                options: result.options,
+              }),
+              timestamp: t("assistant.needsInput"),
+            });
+          }
         }
 
         return;
@@ -1242,7 +1310,8 @@ export function AssistantWorkspace() {
               <button
                 type="button"
                 onClick={closeManual}
-                className="inline-flex min-w-[44px] min-h-[44px] size-11 items-center justify-center rounded-full text-muted hover:text-foreground hover:bg-surface-strong transition-colors cursor-pointer active:scale-95"
+                disabled={manualSubmitting}
+                className="inline-flex min-w-[44px] min-h-[44px] size-11 items-center justify-center rounded-full text-muted hover:text-foreground hover:bg-surface-strong transition-colors cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
                 aria-label={t("manualModal.close")}
               >
                 <svg
@@ -1281,6 +1350,20 @@ export function AssistantWorkspace() {
                   ) : null}
                 </div>
 
+                {manualSubmitting ? (
+                  <div
+                    className="flex items-center gap-2.5 rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5 text-sm text-muted"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <span
+                      className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-accent border-t-transparent"
+                      aria-hidden="true"
+                    />
+                    <span>{t("assistant.sendingRecord")}</span>
+                  </div>
+                ) : null}
+
                 {formError ? (
                   <p
                     className="rounded-xl border border-border bg-surface-subtle px-3.5 py-2 text-sm text-foreground"
@@ -1298,7 +1381,7 @@ export function AssistantWorkspace() {
                       setFormError(null);
                     }}
                     disabled={manualSubmitting}
-                    className="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-border px-5 py-2.5 min-h-[44px] text-xs font-medium text-muted hover:text-foreground transition-colors disabled:opacity-50 active:scale-95 cursor-pointer"
+                    className="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-border px-5 py-2.5 min-h-[44px] text-xs font-medium text-muted hover:text-foreground transition-colors disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 cursor-pointer"
                   >
                     {pendingEvent.source === "text" ? t("manualModal.cancel") : t("manualModal.edit")}
                   </button>
@@ -1307,11 +1390,20 @@ export function AssistantWorkspace() {
                     type="button"
                     onClick={() => void confirmManualEvent()}
                     disabled={manualSubmitting}
-                    className="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-accent hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-50 active:scale-95 cursor-pointer shadow-sm"
+                    aria-busy={manualSubmitting}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-accent hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 cursor-pointer shadow-sm"
                   >
-                    {manualSubmitting
-                      ? t("manualModal.recordingInProgress")
-                      : t("manualModal.confirmRecord")}
+                    {manualSubmitting ? (
+                      <>
+                        <span
+                          className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                          aria-hidden="true"
+                        />
+                        <span>{t("manualModal.recordingInProgress")}</span>
+                      </>
+                    ) : (
+                      t("manualModal.confirmRecord")
+                    )}
                   </button>
                 </div>
               </div>

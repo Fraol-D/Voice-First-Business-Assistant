@@ -17,6 +17,7 @@ import {
   DEFAULT_SCOPE_OPTIONS,
   eventDataForConfirmation,
   isCancelCommand,
+  isInformationalReply,
   isScopeAnswer,
   isTextEventReady,
   isUnrelatedToPending,
@@ -861,4 +862,404 @@ test("query answers use the Answer badge in all locales and never Recorded", () 
   assert.match(cancelSection, /setPendingClarification\(null\)/);
   assert.match(cancelSection, /CANCELLED_BADGE_KEY/);
   assert.match(source, /handleCancelClarification/);
+});
+
+test("isInformationalReply identifies explicit reply_kind 'info' and legacy engine info replies without catching targeted questions", () => {
+  // Explicit reply_kind: "info" always returns true
+  assert.equal(
+    isInformationalReply({
+      question: "Hi! I'm Meri, your business assistant.",
+      missing_fields: ["intent"],
+      reply_kind: "info",
+    }),
+    true,
+  );
+  assert.equal(
+    isInformationalReply({
+      question: "ሰላም! እኔ መሪ ነኝ።",
+      missing_fields: [],
+      reply_kind: "info",
+    }),
+    true,
+  );
+
+  // Fallback for un-upgraded engine (reply_kind absent, missing_fields === ["intent"])
+  const legacyInfoReplies = [
+    "Hi! I'm Meri, your business assistant. I can record sales, expenses, purchases, inventory adjustments, and customer debt.",
+    "Profit calculation is not supported yet. I can show your sales and expenses instead.",
+    "Sorry, profit calculation is not supported right now.",
+    "Please send one request at a time so I can record it accurately.",
+    "Please state a sale, purchase, expense, inventory adjustment, customer debt, or business question.",
+  ];
+  for (const question of legacyInfoReplies) {
+    assert.equal(
+      isInformationalReply({
+        question,
+        missing_fields: ["intent"],
+      }),
+      true,
+      question,
+    );
+  }
+
+  // Targeted intent questions MUST stay normal clarifications
+  assert.equal(
+    isInformationalReply({
+      question:
+        "Did you sell, buy, or adjust 4 sandals? Please include the action and amount.",
+      missing_fields: ["intent"],
+    }),
+    false,
+  );
+  assert.equal(
+    isInformationalReply({
+      question: "What would you like to record?",
+      missing_fields: ["intent"],
+    }),
+    false,
+  );
+
+  // Non-["intent"] missing_fields without reply_kind stay normal clarifications
+  assert.equal(
+    isInformationalReply({
+      question: "Hi! I'm Meri, your business assistant.",
+      missing_fields: ["amount"],
+    }),
+    false,
+  );
+  assert.equal(
+    isInformationalReply({
+      question: "Hi! I'm Meri, your business assistant.",
+      missing_fields: ["intent", "amount"],
+    }),
+    false,
+  );
+  assert.equal(
+    isInformationalReply({
+      question: "How much was the sale?",
+      missing_fields: ["amount"],
+    }),
+    false,
+  );
+});
+
+test("resolveAssistantTurn treats informational replies as info actions with no pending state and clears existing pending clarifications", () => {
+  const greetingWithTag: InterpretationResult = {
+    type: "clarification",
+    question:
+      "Hi! I'm Meri, your business assistant. I can record sales, expenses, purchases, inventory, and customer debt.",
+    missing_fields: ["intent"],
+    reply_kind: "info",
+  };
+  const greetingLegacy: InterpretationResult = {
+    type: "clarification",
+    question:
+      "Hi! I'm Meri, your business assistant. I can record sales, expenses, purchases, inventory, and customer debt.",
+    missing_fields: ["intent"],
+  };
+  const targetedIntentClarification: InterpretationResult = {
+    type: "clarification",
+    question:
+      "Did you sell, buy, or adjust 4 sandals? Please include the action and amount.",
+    missing_fields: ["intent"],
+  };
+
+  // Fresh greeting with reply_kind: "info" leaves no pending clarification
+  const freshSession: Session = { pending: null };
+  const greetingTurn = turn(freshSession, "Hi, how are you?", greetingWithTag);
+  assert.deepEqual(greetingTurn.resolution, {
+    action: "info",
+    text: greetingWithTag.question,
+  });
+  assert.equal(freshSession.pending, null);
+
+  // Fresh greeting from an un-upgraded engine (fallback) leaves no pending clarification
+  const legacySession: Session = { pending: null };
+  const legacyTurn = turn(legacySession, "Hi, how are you?", greetingLegacy);
+  assert.deepEqual(legacyTurn.resolution, {
+    action: "info",
+    text: greetingLegacy.question,
+  });
+  assert.equal(legacySession.pending, null);
+
+  // Existing pending clarification is cleared by an info reply (even when continues is passed)
+  const existingSession: Session = { pending: null };
+  turn(existingSession, "I sold 30 shoes today.", amountClarification);
+  assert.notEqual(existingSession.pending, null);
+
+  const directResolution = resolveAssistantTurn({
+    userText: "ሰላም",
+    continues: existingSession.pending,
+    interpretation: greetingWithTag,
+  });
+  assert.deepEqual(directResolution, {
+    action: "info",
+    text: greetingWithTag.question,
+  });
+
+  const interruptedTurn = turn(
+    existingSession,
+    "Please send both a sale and an expense",
+    {
+      type: "clarification",
+      question: "Please send one request at a time.",
+      missing_fields: ["intent"],
+      reply_kind: "info",
+    },
+  );
+  assert.equal(interruptedTurn.resolution.action, "info");
+  assert.equal(existingSession.pending, null);
+
+  // Targeted intent clarification MUST stay a normal pending clarification
+  const targetedSession: Session = { pending: null };
+  const targetedTurn = turn(
+    targetedSession,
+    "4 sandals",
+    targetedIntentClarification,
+  );
+  assert.equal(targetedTurn.resolution.action, "clarification");
+  assert.equal(targetedSession.pending?.question, targetedIntentClarification.question);
+  assert.deepEqual(targetedSession.pending?.missingFields, ["intent"]);
+});
+
+test("assistant workspace renders informational replies as Answer notes without pending state or ClarificationCard", () => {
+  const source = readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../components/assistant/assistant-workspace.tsx",
+    ),
+    "utf8",
+  );
+  const start = source.indexOf("async function submitText");
+  const end = source.indexOf("const handleChatSubmit");
+  const submitText = source.slice(start, end);
+  assert.ok(start > 0 && end > start);
+
+  // After resolveAssistantTurn, clearing pending happens before handling action === "info"
+  const clearIdx = submitText.indexOf("setPendingClarification(null);", submitText.indexOf('resolution.action === "clarification"'));
+  const infoIdx = submitText.indexOf('if (resolution.action === "info")');
+  const awaitConfirmIdx = submitText.indexOf('if (resolution.action === "await_confirmation")');
+  assert.ok(clearIdx > 0 && infoIdx > clearIdx && awaitConfirmIdx > infoIdx);
+
+  const infoBranch = submitText.slice(infoIdx, awaitConfirmIdx);
+  assert.match(infoBranch, /kind:\s*"assistant-note"/);
+  assert.match(infoBranch, /badge:\s*t\(QUERY_ANSWER_BADGE_KEY\)/);
+  assert.match(infoBranch, /tone:\s*"answer"/);
+  assert.match(infoBranch, /text:\s*resolution\.text/);
+  assert.equal(infoBranch.includes("assistant-clarification"), false);
+  assert.equal(infoBranch.includes("ClarificationCard"), false);
+  assert.equal(infoBranch.includes("setPendingClarification("), false);
+  assert.equal(infoBranch.toLowerCase().includes("clarification"), false);
+
+  // ApiFailure clarification paths also route informational replies through isInformationalReply
+  assert.match(submitText, /isInformationalReply\(/);
+});
+
+test("bare price replies stay attached to pending amount_scope and amount clarifications", () => {
+  const barePriceReplies = [
+    "3,200",
+    "3,200 birr",
+    "3200",
+    "3200 birr",
+    "3,200 ETB",
+    "3,200.50",
+    "3,200?",
+    "ok, 3,200",
+  ];
+
+  const pendingCases: Array<{
+    label: string;
+    original: string;
+    clarification: Extract<InterpretationResult, { type: "clarification" }>;
+  }> = [
+    {
+      label: "amount_scope",
+      original: "I sold 30 shoes for 3000 birr.",
+      clarification: scopeClarificationWithOptions,
+    },
+    {
+      label: "amount",
+      original: "I sold 30 shoes today.",
+      clarification: amountClarification,
+    },
+  ];
+
+  for (const { label, original, clarification } of pendingCases) {
+    const session: Session = { pending: null };
+    turn(session, original, clarification);
+    assert.notEqual(session.pending, null, label);
+
+    for (const reply of barePriceReplies) {
+      assert.equal(
+        isUnrelatedToPending(reply, session.pending!),
+        false,
+        `${label}: ${reply}`,
+      );
+
+      const prepared = prepareInterpretationRequest(session.pending, reply);
+      assert.equal(prepared.abandonedPending, false, `${label}: ${reply}`);
+      assert.equal(prepared.cancelledPending, false, `${label}: ${reply}`);
+      assert.equal(prepared.continues, session.pending, `${label}: ${reply}`);
+      assert.deepEqual(prepared.context, {
+        original_text: original,
+        previous_result: {
+          type: "clarification",
+          missing_fields: clarification.missing_fields,
+          question: clarification.question,
+        },
+      });
+      assert.match(
+        prepared.text,
+        new RegExp(
+          `^Original user statement: ${original.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+        ),
+      );
+      assert.match(
+        prepared.text,
+        new RegExp(
+          `User clarification answer: ${reply.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+        ),
+      );
+    }
+  }
+});
+
+test("per-unit and total phrasing replies continue pending amount_scope and amount sales, while real topic changes abandon them", () => {
+  const continuationReplies = [
+    "Okay, per shoe",
+    "Ok, per shoe",
+    "per shoe?",
+    "per pair",
+    "unit price",
+    "it is the unit price",
+    "ok, each",
+    "Ok, total",
+    "yes, total",
+    "total?",
+  ];
+
+  const pendingCases: Array<{
+    label: string;
+    original: string;
+    clarification: Extract<InterpretationResult, { type: "clarification" }>;
+  }> = [
+    {
+      label: "amount_scope",
+      original: "I sold 30 shoes for 3000 birr.",
+      clarification: scopeClarificationWithOptions,
+    },
+    {
+      label: "amount",
+      original: "I sold 30 shoes today.",
+      clarification: amountClarification,
+    },
+  ];
+
+  for (const { label, original, clarification } of pendingCases) {
+    const session: Session = { pending: null };
+    turn(session, original, clarification);
+    assert.notEqual(session.pending, null, label);
+
+    for (const reply of continuationReplies) {
+      assert.equal(isScopeAnswer(reply), true, `${label}: isScopeAnswer(${reply})`);
+      assert.equal(
+        isUnrelatedToPending(reply, session.pending!),
+        false,
+        `${label}: isUnrelatedToPending(${reply})`,
+      );
+
+      const prepared = prepareInterpretationRequest(session.pending, reply);
+      assert.equal(prepared.abandonedPending, false, `${label}: ${reply}`);
+      assert.equal(prepared.cancelledPending, false, `${label}: ${reply}`);
+      assert.equal(prepared.continues, session.pending, `${label}: ${reply}`);
+      assert.deepEqual(prepared.context, {
+        original_text: original,
+        previous_result: {
+          type: "clarification",
+          missing_fields: clarification.missing_fields,
+          question: clarification.question,
+        },
+      });
+      assert.match(
+        prepared.text,
+        new RegExp(
+          `User clarification answer: ${reply.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+        ),
+      );
+    }
+
+    // Real topic changes must abandon the pending sale
+    const abandonReplies = [
+      "I just sold 5 bags",
+      "I just sold 5 bags for 200 birr each",
+      "How much did I sell today?",
+      "Who owes me money?",
+      "What is the unit price?",
+      "How much is the total?",
+      "What is the weather?",
+    ];
+    for (const topicChange of abandonReplies) {
+      assert.equal(
+        isUnrelatedToPending(topicChange, session.pending!),
+        true,
+        `${label}: should abandon on ${topicChange}`,
+      );
+      const prepared = prepareInterpretationRequest(session.pending, topicChange);
+      assert.equal(prepared.abandonedPending, true, `${label}: ${topicChange}`);
+      assert.equal(prepared.cancelledPending, false, `${label}: ${topicChange}`);
+      assert.equal(prepared.continues, null, `${label}: ${topicChange}`);
+      assert.equal(prepared.context, null, `${label}: ${topicChange}`);
+      assert.equal(prepared.text, topicChange, `${label}: ${topicChange}`);
+    }
+
+    // Cancel commands must cancel locally
+    for (const cancelText of ["cancel", "never mind"]) {
+      const prepared = prepareInterpretationRequest(session.pending, cancelText);
+      assert.equal(prepared.cancelledPending, true, `${label}: ${cancelText}`);
+      assert.equal(prepared.abandonedPending, true, `${label}: ${cancelText}`);
+      assert.equal(prepared.continues, null, `${label}: ${cancelText}`);
+      assert.equal(prepared.context, null, `${label}: ${cancelText}`);
+    }
+  }
+});
+
+test("confirm save path shows immediate in-flight saving state, blocks double confirm, and avoids blocking refetches", () => {
+  assert.equal(
+    formatTranslation("manualModal.recordingInProgress", undefined, "en"),
+    "Saving…",
+  );
+  const amSaving = formatTranslation("manualModal.recordingInProgress", undefined, "am");
+  assert.notEqual(amSaving, "manualModal.recordingInProgress");
+  assert.ok(amSaving.trim().length > 0);
+
+  const source = readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../components/assistant/assistant-workspace.tsx",
+    ),
+    "utf8",
+  );
+  const confirmStart = source.indexOf("async function confirmManualEvent");
+  const confirmEnd = source.indexOf("function closeManual", confirmStart);
+  assert.ok(confirmStart > 0 && confirmEnd > confirmStart);
+
+  const confirmFn = source.slice(confirmStart, confirmEnd);
+  assert.match(confirmFn, /if \(!pendingEvent \|\| busyRef\.current\) return;/);
+  assert.match(confirmFn, /busyRef\.current = true;/);
+  assert.match(confirmFn, /setManualSubmitting\(true\);/);
+  assert.match(confirmFn, /await confirmRecordedEvent\(\s*pendingEvent\.request,\s*createEvent,?\s*\)/);
+  // No blocking dashboard or summary refetch before showing success
+  assert.equal(confirmFn.includes("getDashboardSummary"), false);
+  assert.equal(confirmFn.includes("queryBusiness"), false);
+  // Keeps pendingEvent open on failure so user can retry, clears in finally
+  assert.match(confirmFn, /if \(!result\.ok\)\s*\{\s*setFormError\(result\.message\);/);
+  assert.match(confirmFn, /finally\s*\{\s*busyRef\.current = false;\s*setManualSubmitting\(false\);/);
+
+  // Modal renders clear in-flight saving state and disables controls while saving
+  const modalStart = source.indexOf("{isManualModalOpen && (");
+  const modalSrc = source.slice(modalStart);
+  assert.match(modalSrc, /aria-busy=\{manualSubmitting\}/);
+  assert.match(modalSrc, /role="status"/);
+  assert.match(modalSrc, /t\("assistant\.sendingRecord"\)/);
+  assert.match(modalSrc, /t\("manualModal\.recordingInProgress"\)/);
 });
