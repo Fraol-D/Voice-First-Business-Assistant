@@ -113,6 +113,20 @@ frontend only needs the AI engine URL; no LLM provider key is exposed here.
 
 Voice is optional. The widget mounts only when both of these are set: `NEXT_PUBLIC_VOXIDE_PUBLIC_KEY` is a real Voxide publishable key, and `NEXT_PUBLIC_VOXIDE_ENABLED=true`. If either is missing, the widget stays off and the text assistant still works. Do not put a placeholder key in application code.
 
+### Voice fallback (Gemini transcription)
+
+Voxide stays the primary voice provider. The assistant's mic button switches to a push-to-talk fallback when Voxide is disabled, has no key, fails to start (for example a 403, out of credits, or a network error), or errors mid-session. Once Voxide errors, the fallback stays active until the page reloads.
+
+The fallback works like this:
+
+1. Tap the mic to start recording and tap again to stop. Recording stops on its own after 30 seconds. The browser's `MediaRecorder` picks the first supported format from `audio/webm;codecs=opus`, `audio/webm`, `audio/ogg`, and `audio/mp4`. Microphone tracks are released after every recording.
+2. The audio is posted as multipart field `audio` (with optional `duration_ms`) to `{NEXT_PUBLIC_AI_ENGINE_URL}/transcribe`. Recordings over 5 MB are rejected before upload; the engine transcribes with Gemini and enforces 5 MB and 60-second limits. The request times out after 30 seconds.
+3. The transcript goes through the same submit path as a typed message, so interpret, clarify, and confirm behave exactly as they do for text.
+
+If the transcript is empty, the assistant says it didn't catch that and focuses the text input. If permission is denied, no microphone is found, the browser has no `MediaRecorder` or `getUserMedia`, or transcription fails, the assistant shows a clear message and focuses the text input so you can type instead. The fallback needs no extra environment variable; it only uses `NEXT_PUBLIC_AI_ENGINE_URL`. When that variable is also missing, no mic button is shown.
+
+The logic lives in `src/lib/voice/` (decision logic, media helpers, transcribe client, recorder hook), `src/components/voice/fallback-voice-button.tsx`, and `src/components/voxide/assistant-voice-control.tsx`. Run `npm test` to run its unit tests.
+
 Do not hardcode the backend URL or a Voxide key in application code. Restart `npm run dev` after changing environment variables.
 
 To build and lint locally:

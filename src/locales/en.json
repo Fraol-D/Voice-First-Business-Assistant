@@ -246,5 +246,29 @@
   "theme": {
     "switchToLight": "Switch to light mode",
     "switchToDark": "Switch to dark mode"
+  },
+  "voice": {
+    "controlLabel": "Voice input",
+    "startVoice": "Start voice",
+    "stopVoice": "Stop voice",
+    "startRecording": "Tap to speak",
+    "stopRecording": "Stop recording",
+    "recordingStatus": "Recording {elapsed} / {max} · tap to stop",
+    "requestingMic": "Waiting for microphone permission…",
+    "transcribing": "Transcribing…",
+    "fallbackNotice": "Live voice is unavailable. Using backup voice: tap the mic to record.",
+    "errors": {
+      "didntCatch": "Sorry, I didn't catch that. Try again or type your message.",
+      "permissionDenied": "Microphone access was blocked. Allow it in your browser settings, or type your message.",
+      "noMicrophone": "No microphone was found. Please type your message instead.",
+      "unsupported": "Voice recording isn't supported in this browser. Please type your message instead.",
+      "recordingFailed": "Recording failed. Please try again or type your message.",
+      "invalidAudio": "That recording couldn't be processed. Please try again or type your message.",
+      "tooLarge": "That recording was too long. Keep it under 30 seconds, or type your message.",
+      "unavailable": "Voice transcription is temporarily unavailable. Please type your message instead.",
+      "timeout": "Transcription took too long. Please try again or type your message.",
+      "network": "Couldn't reach the transcription service. Check your connection or type your message.",
+      "failed": "Voice transcription failed. Please type your message instead."
+    }
   }
 }
