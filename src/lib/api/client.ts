@@ -5,6 +5,7 @@ import { EVENT_TYPES } from "@/lib/api/types";
 import type {
   ApiFailure,
   ApiResult,
+  ClarificationReplyKind,
   CreateEventRequest,
   CreateEventSuccess,
   DashboardResponse,
@@ -40,8 +41,15 @@ export async function getAuthHeaders(
   return {};
 }
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const CREATE_EVENT_TIMEOUT_MS = 30_000;
+export const HEALTH_CHECK_TIMEOUT_MS = 10_000;
+
 const CONNECTIVITY_MESSAGE =
   "Unable to connect to the business service. Please try again.";
+const TIMEOUT_MESSAGE = "The request timed out. Please try again.";
+const CREATE_EVENT_TIMEOUT_MESSAGE =
+  "Saving timed out while waiting for the business service. Please try again.";
 
 const CONFIG_MESSAGE =
   "Backend URL is not configured. Set NEXT_PUBLIC_API_URL and restart the app.";
@@ -60,11 +68,16 @@ type ErrorPayload = {
   detail?: string;
   missing_fields?: unknown;
   options?: unknown;
+  reply_kind?: unknown;
   error?: {
     code?: string;
     message?: string;
   };
 };
+
+function parseReplyKind(value: unknown): ClarificationReplyKind | undefined {
+  return value === "info" ? "info" : undefined;
+}
 
 function asStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) {
@@ -128,6 +141,7 @@ function failureFromPayload(
 ): ApiFailure {
   const missing = asStringArray(payload?.missing_fields);
   const options = asStringArray(payload?.options);
+  const replyKind = parseReplyKind(payload?.reply_kind);
   const code =
     payload?.error?.code ??
     (httpStatus === 401
@@ -155,6 +169,7 @@ function failureFromPayload(
     code,
     missing_fields: missing,
     ...(options ? { options } : {}),
+    ...(replyKind ? { reply_kind: replyKind } : {}),
     status: httpStatus,
   };
 }
@@ -175,10 +190,12 @@ export interface RequestConfig extends Omit<RequestInit, "body"> {
   path: string;
   body?: BodyInit | null;
   requiresAuth?: boolean;
+  timeoutMs?: number;
 }
 
 interface RequestOptions {
   requiresAuth?: boolean;
+  timeoutMs?: number;
 }
 
 function extractHeader(
@@ -220,7 +237,10 @@ export async function request<T = unknown>(
   const isConfigObj = typeof pathOrConfig !== "string";
   const rawPath = isConfigObj ? pathOrConfig.path : pathOrConfig;
   const options: RequestOptions = isConfigObj
-    ? { requiresAuth: pathOrConfig.requiresAuth }
+    ? {
+        requiresAuth: pathOrConfig.requiresAuth,
+        timeoutMs: pathOrConfig.timeoutMs,
+      }
     : (maybeOptions ?? {});
   const init: RequestInit = isConfigObj
     ? {
@@ -284,6 +304,31 @@ export async function request<T = unknown>(
     }
   }
 
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const externalSignal = init.signal;
+  const onExternalAbort = () => {
+    controller.abort();
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const timeoutId =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
   try {
     const requestHeaders = new Headers(init.headers);
     if (!requestHeaders.has("Accept")) {
@@ -299,6 +344,7 @@ export async function request<T = unknown>(
     const response = await fetch(fullUrl, {
       ...init,
       headers: requestHeaders,
+      signal: controller.signal,
     });
     const body = await readJson(response);
 
@@ -310,7 +356,22 @@ export async function request<T = unknown>(
 
     return { response, body: body as T | null };
   } catch {
+    if (timedOut) {
+      return {
+        ok: false,
+        kind: "network",
+        code: "TIMEOUT",
+        message: TIMEOUT_MESSAGE,
+      };
+    }
     return { ok: false, kind: "network", message: CONNECTIVITY_MESSAGE };
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
@@ -352,15 +413,17 @@ export async function interpretText(
       status: response.status,
     };
   }
-  if (
-    body.type === "clarification" &&
-    "options" in body &&
-    (body as { options?: unknown }).options === null
-  ) {
+  if (body.type === "clarification") {
+    const rawOptions = (body as { options?: unknown }).options;
+    const replyKind = parseReplyKind(
+      (body as { reply_kind?: unknown }).reply_kind,
+    );
     const sanitized: InterpretationResult = {
       type: "clarification",
       question: body.question,
       missing_fields: body.missing_fields,
+      ...(Array.isArray(rawOptions) ? { options: rawOptions } : {}),
+      ...(replyKind ? { reply_kind: replyKind } : {}),
     };
     return { ok: true, data: sanitized, status: response.status };
   }
@@ -368,7 +431,11 @@ export async function interpretText(
 }
 
 export async function healthCheck(): Promise<ApiResult<HealthSuccess>> {
-  const result = await request("/api/v1/health", { method: "GET" });
+  const result = await request(
+    "/api/v1/health",
+    { method: "GET" },
+    { timeoutMs: HEALTH_CHECK_TIMEOUT_MS },
+  );
   if ("ok" in result) {
     return result;
   }
@@ -397,6 +464,7 @@ export async function healthCheck(): Promise<ApiResult<HealthSuccess>> {
 export async function createEvent(
   payload: CreateEventRequest,
   initHeaders?: HeadersInit,
+  options?: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<ApiResult<CreateEventSuccess>> {
   const result = await request(
     "/api/v1/events",
@@ -404,10 +472,20 @@ export async function createEvent(
       method: "POST",
       body: JSON.stringify(payload),
       headers: initHeaders,
+      signal: options?.signal,
     },
-    { requiresAuth: true },
+    {
+      requiresAuth: true,
+      timeoutMs: options?.timeoutMs ?? CREATE_EVENT_TIMEOUT_MS,
+    },
   );
   if ("ok" in result) {
+    if (result.code === "TIMEOUT") {
+      return {
+        ...result,
+        message: CREATE_EVENT_TIMEOUT_MESSAGE,
+      };
+    }
     return result;
   }
 

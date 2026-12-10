@@ -44,6 +44,10 @@ export type AssistantTurnResolution =
       options: string[];
     }
   | {
+      action: "info";
+      text: string;
+    }
+  | {
       action: "await_confirmation";
       eventType: EventType;
       data: InterpretationEventData;
@@ -173,13 +177,14 @@ function isSocialOrChatter(normalized: string): boolean {
   );
 }
 
-function isOpenQuestion(normalized: string): boolean {
-  return (
-    normalized.endsWith("?") ||
-    /^(how|what|who|where|when|why|which|can you|could you|would you|do you)\b/.test(
-      normalized,
-    )
+function isQuestionStarter(normalized: string): boolean {
+  return /^(how|what|who|where|when|why|which|can you|could you|would you|do you)\b/.test(
+    normalized,
   );
+}
+
+function isOpenQuestion(normalized: string): boolean {
+  return normalized.endsWith("?") || isQuestionStarter(normalized);
 }
 
 function isCorrection(normalized: string): boolean {
@@ -197,7 +202,7 @@ const CANCEL_COMMAND_RE =
   /^(?:(?:ok|okay|no|nope)\s*[,!:.]?\s+)?(?:cancel(?:\s+(?:it|this|that|please))?|never\s*mind(?:\s+please)?|stop(?:\s+(?:it|this|that|please))?|forget\s+(?:it|this|that)|abort|start\s+over|ሰርዝ)$/;
 
 const SCOPE_ANSWER_RE =
-  /^(?:(?:it is|it was|that is|that was|(?:the )?(?:price|cost|amount) (?:is|was))\s+)?(?:(?:for )?each(?:\s+(?:one|[a-z]+))?|apiece|a piece|per\s+(?!the\b|our\b|a\b|an\b|this\b|that\b|my\b|your\b)[a-z]+|(?:the |a )?unit (?:price|cost)|(?:the )?total(?:\s+(?:amount|price|cost))?(?:\s+for all(?:\s+\S+){0,3})?|in total|all together|altogether|for all(?:\s+\S+){0,3}|for both(?:\s+\S+){0,3}|all of them|combined)$/;
+  /^(?:(?:it is|it was|that is|that was|(?:the )?(?:price|cost|amount) (?:is|was))\s+)?(?:(?:for )?each(?:\s+(?:one|[a-z]+))?|apiece|a piece|per\s+(?!the\b|our\b|a\b|an\b|this\b|that\b|my\b|your\b)[a-z]+(?:\s+of\s+[a-z]+)?|(?:the |a )?unit (?:price|cost)|(?:the )?total(?:\s+(?:amount|price|cost))?(?:\s+for all(?:\s+\S+){0,3})?|in total|all together|altogether|for all(?:\s+\S+){0,3}|for both(?:\s+\S+){0,3}|all of them|combined)$/;
 
 export function isCancelCommand(text: string): boolean {
   const normalized = normalizeUtterance(text).replace(/[.!?]+$/g, "").trim();
@@ -207,10 +212,11 @@ export function isCancelCommand(text: string): boolean {
 
 export function isScopeAnswer(text: string): boolean {
   const normalized = normalizeUtterance(text);
-  if (!normalized || normalized.endsWith("?")) return false;
+  if (!normalized) return false;
   const stripped = normalized
     .replace(POLITE_PREFIX_RE, "")
-    .replace(/[.!]+$/g, "")
+    .replace(/[.!?]+$/g, "")
+    .replace(/,?\s+please$/g, "")
     .trim();
   if (!stripped) return false;
   return SCOPE_ANSWER_RE.test(stripped);
@@ -249,6 +255,44 @@ export function isScopeClarification(clarification: {
   return hasTotalCue && hasUnitCue;
 }
 
+const INFORMATIONAL_INTENT_PATTERNS: readonly RegExp[] = [
+  /^hi!\s+i['’]m meri\b/i,
+  /profit calculation is not supported/i,
+  /^please send one request at a time\b/i,
+  /^please state a sale,\s*purchase,\s*expense\b/i,
+];
+
+/**
+ * Identifies informational engine replies returned on the clarification wire
+ * shape: either explicitly tagged with `reply_kind: "info"`, or matching the
+ * known informational messages with `missing_fields: ["intent"]` when talking
+ * to an un-upgraded engine.
+ */
+export function isInformationalReply(reply: {
+  question: string;
+  missing_fields?: readonly string[];
+  missingFields?: readonly string[];
+  reply_kind?: string | null;
+}): boolean {
+  if (reply.reply_kind === "info") {
+    return true;
+  }
+
+  const fields = (reply.missing_fields ?? reply.missingFields ?? [])
+    .map((field) => field.trim().toLowerCase())
+    .filter(Boolean);
+  if (fields.length !== 1 || fields[0] !== "intent") {
+    return false;
+  }
+
+  const text = reply.question.trim();
+  if (!text) {
+    return false;
+  }
+
+  return INFORMATIONAL_INTENT_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 export function resolveClarificationOptions(clarification: {
   question: string;
   missing_fields?: readonly string[];
@@ -265,21 +309,33 @@ export function resolveClarificationOptions(clarification: {
   return [];
 }
 
+const NUMERIC_VALUE_RE = /\b\d+(?:,\d{3})*(?:\.\d+)?\b|\b\d+(?:[.,]\d+)?\b/;
+
 function suppliesTransactionFacts(
   normalized: string,
   pending: PendingClarification,
 ): boolean {
   if (/\b\d{4}-\d{2}-\d{2}\b/.test(normalized)) return true;
-  if (/\b(birr|etb|usd|dollar|dollars)\b/.test(normalized)) return true;
+  if (
+    !isQuestionStarter(normalized) &&
+    /(?:\b(?:birr|etb|usd|dollar|dollars)\b|ብር)/.test(normalized)
+  ) {
+    return true;
+  }
   if (isScopeAnswer(normalized)) return true;
   if (
+    !isQuestionStarter(normalized) &&
     /\b(each|per unit|unit price|unit cost|a piece|apiece|per\s+(?!the\b|our\b|a\b|an\b|this\b|that\b|my\b|your\b)[a-z]+)\b/.test(
       normalized,
     )
   ) {
     return true;
   }
-  if (/\b(amount|quantity|qty|unit price|total)\b/.test(normalized) && /\d/.test(normalized)) {
+  if (
+    !isQuestionStarter(normalized) &&
+    /\b(amount|quantity|qty|unit price|total)\b/.test(normalized) &&
+    /\d/.test(normalized)
+  ) {
     return true;
   }
 
@@ -288,24 +344,27 @@ function suppliesTransactionFacts(
   if (
     asksDate &&
     /\b(today|yesterday|tomorrow)\b/.test(normalized) &&
-    !isBusinessQuery(normalized)
+    !isBusinessQuery(normalized) &&
+    !isQuestionStarter(normalized)
   ) {
     return true;
   }
   if (/\b(the date is|date is|dated)\b/.test(normalized)) return true;
 
-  const asksNumber = missing.some((field) =>
-    /amount|quantity|qty|price|unit/.test(field),
-  );
+  const asksNumber =
+    missing.some((field) => /amount|quantity|qty|price|unit|scope/.test(field)) ||
+    isScopeClarification(pending);
   if (
     asksNumber &&
-    /\b\d+(?:[.,]\d+)?\b/.test(normalized) &&
-    !isBusinessQuery(normalized)
+    NUMERIC_VALUE_RE.test(normalized) &&
+    !isBusinessQuery(normalized) &&
+    !isQuestionStarter(normalized)
   ) {
     return true;
   }
 
   if (
+    !isQuestionStarter(normalized) &&
     missing.some((field) => normalized.includes(field.replace(/_/g, " "))) &&
     (/\d/.test(normalized) ||
       /\b(today|yesterday|tomorrow|birr|etb)\b/.test(normalized))
@@ -321,10 +380,18 @@ function isClearlyDifferentTransaction(
   pending: PendingClarification,
 ): boolean {
   const starter =
-    /^(i\s+(sold|bought|spent|paid|lost)|record\b|add\b|log\b)/.test(normalized);
+    /^(?:(?:i|we)\s+(?:just\s+|also\s+)?(sold|bought|spent|paid|lost)|(?:sold|bought|spent|paid)\s+\d+|record\b|add\b|log\b)/.test(
+      normalized,
+    );
   if (!starter) return false;
 
+  const hasNewItemAction =
+    /^(?:(?:i|we)\s+)?(?:just\s+|also\s+)?(?:sold|bought|spent|paid|lost)\s+\d+/.test(
+      normalized,
+    );
+
   if (
+    !hasNewItemAction &&
     /\b(them|it|those|the sale|each|per)\b/.test(normalized) &&
     suppliesTransactionFacts(normalized, pending)
   ) {
@@ -557,6 +624,13 @@ export function resolveAssistantTurn(args: {
   interpretation: InterpretationResult;
 }): AssistantTurnResolution {
   if (args.interpretation.type === "clarification") {
+    if (isInformationalReply(args.interpretation)) {
+      return {
+        action: "info",
+        text: args.interpretation.question,
+      };
+    }
+
     const pending = nextClarificationState(
       args.continues,
       args.userText,
