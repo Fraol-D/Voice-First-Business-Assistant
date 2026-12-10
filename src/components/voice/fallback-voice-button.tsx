@@ -1,14 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import {
   MAX_RECORDING_SECONDS,
   formatElapsedSeconds,
   type RecorderFailureKind,
 } from "@/lib/voice/media";
-import { transcribeAudio, type TranscribeErrorCode } from "@/lib/voice/transcribe";
-import { useVoiceRecorder, type RecordedAudio } from "@/lib/voice/use-voice-recorder";
+import type { TranscribeErrorCode, TranscribeFailure } from "@/lib/voice/transcribe";
+import { useVoiceRecorder } from "@/lib/voice/use-voice-recorder";
 
 const ERROR_VISIBLE_MS = 8000;
 
@@ -31,7 +31,7 @@ const TRANSCRIBE_ERROR_KEYS: Record<TranscribeErrorCode, string> = {
 };
 
 export interface FallbackVoiceButtonProps {
-  /** Receives the transcript; route it through the normal text submit path. */
+  /** Receives the trimmed, non-empty transcript; route it through the normal text submit path. */
   onTranscript: (text: string) => void;
   /** Called after any failure so the caller can focus the text input. */
   onError?: () => void;
@@ -42,8 +42,8 @@ export interface FallbackVoiceButtonProps {
 
 /**
  * Push-to-talk mic (tap to start, tap to stop) that records with
- * MediaRecorder and transcribes through the AI engine `/transcribe` endpoint.
- * Used only when Voxide is unavailable.
+ * MediaRecorder and transcribes through the AI engine `/transcribe` endpoint
+ * via `useVoiceRecorder`. Used only when Voxide is unavailable.
  */
 export function FallbackVoiceButton({
   onTranscript,
@@ -52,61 +52,26 @@ export function FallbackVoiceButton({
   notice = null,
 }: FallbackVoiceButtonProps) {
   const { t } = useTranslation();
-  const [transcribing, setTranscribing] = useState(false);
-  const [errorKey, setErrorKey] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ key: string; id: number } | null>(null);
   // Shown once when this mic replaces Voxide after a failure.
   const [showNotice, setShowNotice] = useState(Boolean(notice));
-  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-
-  const clearError = useCallback(() => {
-    if (errorTimerRef.current) {
-      clearTimeout(errorTimerRef.current);
-      errorTimerRef.current = null;
-    }
-    setErrorKey(null);
-  }, []);
 
   const showError = useCallback(
     (key: string) => {
-      if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
-      setErrorKey(key);
-      errorTimerRef.current = setTimeout(() => {
-        errorTimerRef.current = null;
-        setErrorKey(null);
-      }, ERROR_VISIBLE_MS);
+      setErrorState((prev) => ({ key, id: (prev?.id ?? 0) + 1 }));
       onError?.();
     },
     [onError],
   );
 
-  const handleComplete = useCallback(
-    async ({ blob, mimeType, durationMs }: RecordedAudio) => {
-      if (blob.size === 0) {
+  const handleTranscript = useCallback(
+    (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) {
         showError("voice.errors.didntCatch");
         return;
       }
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setTranscribing(true);
-
-      const result = await transcribeAudio(blob, {
-        mimeType,
-        durationMs,
-        signal: controller.signal,
-      });
-
-      if (controller.signal.aborted) return;
-      abortRef.current = null;
-      setTranscribing(false);
-
-      if (result.ok) {
-        onTranscript(result.text);
-        return;
-      }
-
-      showError(TRANSCRIBE_ERROR_KEYS[result.error] ?? "voice.errors.failed");
+      onTranscript(trimmed);
     },
     [onTranscript, showError],
   );
@@ -118,20 +83,35 @@ export function FallbackVoiceButton({
     [showError],
   );
 
-  const { state, elapsedSeconds, start, stop } = useVoiceRecorder({
-    maxSeconds: MAX_RECORDING_SECONDS,
-    onComplete: (audio) => {
-      void handleComplete(audio);
+  const handleTranscribeError = useCallback(
+    (failure: TranscribeFailure) => {
+      showError(TRANSCRIBE_ERROR_KEYS[failure.error] ?? "voice.errors.failed");
     },
+    [showError],
+  );
+
+  const {
+    state,
+    elapsedSeconds,
+    start,
+    stop,
+    clearError: clearRecorderError,
+  } = useVoiceRecorder({
+    maxSeconds: MAX_RECORDING_SECONDS,
+    autoTranscribe: true,
+    onTranscript: handleTranscript,
     onError: handleRecorderError,
+    onTranscribeError: handleTranscribeError,
   });
 
   useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-      if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
-    };
-  }, []);
+    if (!errorState) return;
+    const timer = setTimeout(() => {
+      setErrorState(null);
+      clearRecorderError();
+    }, ERROR_VISIBLE_MS);
+    return () => clearTimeout(timer);
+  }, [errorState, clearRecorderError]);
 
   useEffect(() => {
     if (!showNotice) return;
@@ -141,8 +121,21 @@ export function FallbackVoiceButton({
 
   const recording = state === "recording";
   const requesting = state === "requesting";
+  const transcribing = state === "transcribing";
+  const errorKey = errorState?.key ?? null;
+  const hasError = Boolean(errorKey) || state === "error";
   const working = requesting || transcribing;
   const buttonDisabled = transcribing || requesting || (disabled && !recording);
+
+  const uiState = recording
+    ? "recording"
+    : requesting
+      ? "requesting"
+      : transcribing
+        ? "transcribing"
+        : hasError
+          ? "error"
+          : "idle";
 
   const handleClick = () => {
     if (recording) {
@@ -150,7 +143,8 @@ export function FallbackVoiceButton({
       return;
     }
     if (buttonDisabled) return;
-    clearError();
+    setErrorState(null);
+    clearRecorderError();
     setShowNotice(false);
     void start();
   };
@@ -159,7 +153,9 @@ export function FallbackVoiceButton({
     ? t("voice.stopRecording")
     : transcribing
       ? t("voice.transcribing")
-      : t("voice.startRecording");
+      : requesting
+        ? t("voice.requestingMic")
+        : t("voice.startRecording");
 
   let statusText: string | null = null;
   let statusTone: "info" | "recording" | "error" = "info";
@@ -176,6 +172,9 @@ export function FallbackVoiceButton({
   } else if (errorKey) {
     statusText = t(errorKey);
     statusTone = "error";
+  } else if (state === "error") {
+    statusText = t("voice.errors.failed");
+    statusTone = "error";
   } else if (showNotice && notice) {
     statusText = notice;
   }
@@ -190,10 +189,11 @@ export function FallbackVoiceButton({
         aria-pressed={recording}
         title={notice ? `${label} - ${notice}` : label}
         data-voice-provider="gemini-fallback"
+        data-voice-state={uiState}
         className={`inline-flex size-10 shrink-0 items-center justify-center rounded-full border transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 ${
           recording
             ? "border-red-500 bg-red-500/10 text-red-500"
-            : errorKey
+            : hasError
               ? "border-red-500/50 text-red-500 hover:bg-red-500/10"
               : "border-border text-muted hover:border-accent/60 hover:text-accent"
         }`}

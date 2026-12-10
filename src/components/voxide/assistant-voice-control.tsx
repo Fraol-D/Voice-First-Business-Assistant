@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useVoxideVoice } from "@voxide/react";
 import { FallbackVoiceButton } from "@/components/voice/fallback-voice-button";
 import { getAiEngineUrl, VOXIDE_ENABLED } from "@/lib/config";
@@ -49,8 +49,13 @@ export function AssistantVoiceControl({
   const [initState, setInitState] = useState<VoxideInitState>("idle");
   const [erroredInSession, setErroredInSession] = useState(false);
 
-  // Mid-session errors are sticky: once Voxide errors, stay on the fallback
-  // for the rest of this page session instead of flapping between providers.
+  // Mid-session errors are sticky: once Voxide errors (via status or errorCode),
+  // stay on the fallback for the rest of this page session instead of flapping.
+  const hasLiveError = status === "error" || Boolean(errorCode);
+  if (!erroredInSession && hasLiveError) {
+    setErroredInSession(true);
+  }
+
   useEffect(() => {
     if (!ai) return;
     const client = ai;
@@ -62,13 +67,22 @@ export function AssistantVoiceControl({
     return client.subscribe(check);
   }, []);
 
+  const handleFallbackTranscript = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      onTranscript?.(trimmed);
+    },
+    [onTranscript],
+  );
+
   const decision = resolveVoiceMode({
     voxideEnabled: VOXIDE_ENABLED,
     hasVoxideKey: HAS_VOXIDE_KEY && ai !== null,
     voxideInitState: initState,
     voxideStatus: status,
     voxideErrorCode: errorCode ?? null,
-    voxideErroredInSession: erroredInSession,
+    voxideErroredInSession: erroredInSession || hasLiveError,
     hasAiEngineUrl: HAS_AI_ENGINE_URL,
   });
 
@@ -82,7 +96,7 @@ export function AssistantVoiceControl({
 
     return (
       <FallbackVoiceButton
-        onTranscript={(text) => onTranscript?.(text)}
+        onTranscript={handleFallbackTranscript}
         onError={onFallbackError}
         disabled={disabled || !onTranscript}
         notice={notice}
@@ -99,14 +113,18 @@ export function AssistantVoiceControl({
       return;
     }
 
+    if (initState === "initializing") return;
+
     setInitState("initializing");
-    connect()
+    Promise.resolve()
+      .then(() => connect())
       .then(() => {
-        setInitState("ready");
+        setInitState((prev) => (prev === "failed" ? prev : "ready"));
       })
       .catch(() => {
         // 403 / out of credits / network: hand over to the fallback.
         setInitState("failed");
+        setErroredInSession(true);
       });
   };
 
