@@ -16,7 +16,14 @@ import {
 
 test("keeps Voxide as primary when enabled, keyed, and healthy", () => {
   for (const initState of ["idle", "initializing", "ready"] as const) {
-    for (const status of ["idle", "connecting", "listening", "thinking", "speaking"]) {
+    for (const status of [
+      "idle",
+      "connecting",
+      "listening",
+      "thinking",
+      "speaking",
+      "executing",
+    ]) {
       const decision = resolveVoiceMode({
         voxideEnabled: true,
         hasVoxideKey: true,
@@ -106,6 +113,21 @@ test("uses Gemini fallback when Voxide reports usage_limit (out of credits)", ()
     reason: "voxide_usage_limit",
     shouldUseFallback: true,
   });
+
+  const midSessionUsageLimit = resolveVoiceMode({
+    voxideEnabled: true,
+    hasVoxideKey: true,
+    voxideInitState: "ready",
+    voxideStatus: "idle",
+    voxideErrorCode: "usage_limit",
+    hasAiEngineUrl: true,
+  });
+
+  assert.deepEqual(midSessionUsageLimit, {
+    mode: "gemini_fallback",
+    reason: "voxide_usage_limit",
+    shouldUseFallback: true,
+  });
 });
 
 test("uses Gemini fallback when Voxide errors mid-session and keeps it sticky", () => {
@@ -117,6 +139,20 @@ test("uses Gemini fallback when Voxide errors mid-session and keeps it sticky", 
     hasAiEngineUrl: true,
   });
   assert.deepEqual(liveError, {
+    mode: "gemini_fallback",
+    reason: "voxide_session_error",
+    shouldUseFallback: true,
+  });
+
+  const errorCodeOnly = resolveVoiceMode({
+    voxideEnabled: true,
+    hasVoxideKey: true,
+    voxideInitState: "ready",
+    voxideStatus: "idle",
+    voxideErrorCode: "connection_failed",
+    hasAiEngineUrl: true,
+  });
+  assert.deepEqual(errorCodeOnly, {
     mode: "gemini_fallback",
     reason: "voxide_session_error",
     shouldUseFallback: true,
@@ -150,6 +186,31 @@ test("reports unavailable when Voxide cannot run and AI engine URL is not config
     reason: "voxide_disabled",
     shouldUseFallback: false,
   });
+
+  const runtimeUnavailable = resolveVoiceMode({
+    voxideEnabled: true,
+    hasVoxideKey: true,
+    voxideInitState: "failed",
+    hasAiEngineUrl: false,
+  });
+  assert.deepEqual(runtimeUnavailable, {
+    mode: "unavailable",
+    reason: "voxide_init_failed",
+    shouldUseFallback: false,
+  });
+
+  const healthyWithoutEngineUrl = resolveVoiceMode({
+    voxideEnabled: true,
+    hasVoxideKey: true,
+    voxideInitState: "ready",
+    voxideStatus: "idle",
+    hasAiEngineUrl: false,
+  });
+  assert.deepEqual(healthyWithoutEngineUrl, {
+    mode: "voxide",
+    shouldUseFallback: false,
+  });
+
   assert.equal(
     getVoxideFallbackReason({
       voxideEnabled: true,
@@ -186,6 +247,13 @@ test("pickSupportedMimeType chooses first supported MIME type in priority order"
     pickSupportedMimeType(() => false),
     undefined,
   );
+  assert.equal(
+    pickSupportedMimeType((mime) => {
+      if (mime === "audio/webm;codecs=opus") throw new Error("unsupported check");
+      return mime === "audio/webm";
+    }),
+    "audio/webm",
+  );
 });
 
 test("extensionForMimeType and filenameForMimeType handle codec parameters cleanly", () => {
@@ -201,12 +269,16 @@ test("extensionForMimeType and filenameForMimeType handle codec parameters clean
 test("classifyRecorderError and formatElapsedSeconds handle common edge cases", () => {
   assert.equal(classifyRecorderError({ name: "NotAllowedError" }), "permission_denied");
   assert.equal(classifyRecorderError({ name: "PermissionDeniedError" }), "permission_denied");
+  assert.equal(classifyRecorderError({ name: "SecurityError" }), "permission_denied");
   assert.equal(classifyRecorderError({ name: "NotFoundError" }), "no_microphone");
+  assert.equal(classifyRecorderError({ name: "DevicesNotFoundError" }), "no_microphone");
   assert.equal(classifyRecorderError({ name: "NotSupportedError" }), "unsupported");
   assert.equal(classifyRecorderError(new Error("boom")), "recording_failed");
 
   assert.equal(formatElapsedSeconds(0), "0:00");
   assert.equal(formatElapsedSeconds(7), "0:07");
   assert.equal(formatElapsedSeconds(30), "0:30");
+  assert.equal(formatElapsedSeconds(65), "1:05");
   assert.equal(formatElapsedSeconds(-3), "0:00");
+  assert.equal(formatElapsedSeconds(Number.NaN), "0:00");
 });

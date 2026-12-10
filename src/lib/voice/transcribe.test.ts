@@ -247,3 +247,66 @@ test("transcribeAudio rejects blobs exceeding 5 MB before calling fetch", async 
     globalThis.fetch = originalFetch;
   }
 });
+
+test("transcribeAudio omits duration_ms when not provided and rejects empty audio blobs before fetch", async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedBody: FormData | null = null;
+  let fetchCalls = 0;
+
+  globalThis.fetch = async (_input, init) => {
+    fetchCalls += 1;
+    capturedBody = init?.body instanceof FormData ? init.body : null;
+    return new Response(JSON.stringify({ text: "sold two shirts" }), {
+      status: 200,
+    });
+  };
+
+  try {
+    const emptyResult = await transcribeAudio(new Blob([], { type: "audio/webm" }), {
+      baseUrl: "https://ai.example.com",
+    });
+    assert.equal(fetchCalls, 0);
+    assert.equal(emptyResult.ok, false);
+    if (!emptyResult.ok) {
+      assert.equal(emptyResult.error, "invalid_audio");
+    }
+
+    const okResult = await transcribeAudio(makeAudioBlob(), {
+      baseUrl: "https://ai.example.com",
+    });
+    assert.equal(fetchCalls, 1);
+    assert.equal(okResult.ok, true);
+    assert.ok(capturedBody !== null);
+    assert.equal((capturedBody as FormData).get("duration_ms"), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("transcribeAudio maps non-JSON 503 and unexpected 500 responses cleanly", async () => {
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async () => new Response("Service Unavailable", { status: 503 });
+    const unavailable = await transcribeAudio(makeAudioBlob(), {
+      baseUrl: "https://ai.example.com",
+    });
+    assert.equal(unavailable.ok, false);
+    if (!unavailable.ok) {
+      assert.equal(unavailable.error, "transcription_unavailable");
+      assert.equal(unavailable.status, 503);
+    }
+
+    globalThis.fetch = async () => new Response("Internal Server Error", { status: 500 });
+    const unknown = await transcribeAudio(makeAudioBlob(), {
+      baseUrl: "https://ai.example.com",
+    });
+    assert.equal(unknown.ok, false);
+    if (!unknown.ok) {
+      assert.equal(unknown.error, "unknown");
+      assert.equal(unknown.status, 500);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

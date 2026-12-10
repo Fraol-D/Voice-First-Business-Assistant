@@ -120,12 +120,12 @@ Voxide stays the primary voice provider. The assistant's mic button switches to 
 The fallback works like this:
 
 1. Tap the mic to start recording and tap again to stop. Recording stops on its own after 30 seconds. The browser's `MediaRecorder` picks the first supported format from `audio/webm;codecs=opus`, `audio/webm`, `audio/ogg`, and `audio/mp4`. Microphone tracks are released after every recording.
-2. The audio is posted as multipart field `audio` (with optional `duration_ms`) to `{NEXT_PUBLIC_AI_ENGINE_URL}/transcribe`. The engine transcribes with Gemini and limits audio to 5 MB and 60 seconds. The request times out after 30 seconds.
+2. The audio is posted as multipart field `audio` (with optional `duration_ms`) to `{NEXT_PUBLIC_AI_ENGINE_URL}/transcribe`. Recordings over 5 MB are rejected before upload; the engine transcribes with Gemini and enforces 5 MB and 60-second limits. The request times out after 30 seconds.
 3. The transcript goes through the same submit path as a typed message, so interpret, clarify, and confirm behave exactly as they do for text.
 
-If the transcript is empty, the assistant says it didn't catch that. If permission is denied, the browser has no `MediaRecorder` or `getUserMedia`, or transcription fails, the assistant shows a clear message and focuses the text input so you can type instead. The fallback needs no extra environment variable; it only uses `NEXT_PUBLIC_AI_ENGINE_URL`. When that variable is also missing, no mic button is shown.
+If the transcript is empty, the assistant says it didn't catch that and focuses the text input. If permission is denied, no microphone is found, the browser has no `MediaRecorder` or `getUserMedia`, or transcription fails, the assistant shows a clear message and focuses the text input so you can type instead. The fallback needs no extra environment variable; it only uses `NEXT_PUBLIC_AI_ENGINE_URL`. When that variable is also missing, no mic button is shown.
 
-The logic lives in `src/lib/voice/` (decision logic, transcribe client, recorder hook) and `src/components/voice/fallback-voice-button.tsx`. Run `npm test` to run its unit tests.
+The logic lives in `src/lib/voice/` (decision logic, media helpers, transcribe client, recorder hook), `src/components/voice/fallback-voice-button.tsx`, and `src/components/voxide/assistant-voice-control.tsx`. Run `npm test` to run its unit tests.
 
 Do not hardcode the backend URL or a Voxide key in application code. Restart `npm run dev` after changing environment variables.
 
