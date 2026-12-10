@@ -29,6 +29,10 @@ import {
   resolveClarificationOptions,
   type PendingClarification,
 } from "@/lib/assistant/clarification";
+import {
+  extractExplicitDate,
+  formatSalePurchaseConfirmation,
+} from "@/lib/assistant/confirmation";
 import { MVP_BUSINESS_ID } from "@/lib/config";
 import { formatAmount as formatCurrencyAmount } from "@/lib/format";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -80,6 +84,7 @@ type PendingEvent = {
   headline: string;
   card: "sale" | "expense" | "note";
   source?: "text" | "manual";
+  isQuestion?: boolean;
 };
 
 function nextId(prefix: string) {
@@ -121,16 +126,14 @@ function pendingEventFromInterpretation(
 
     return {
       request: buildTextEventRequest(eventType, data, locale, MVP_BUSINESS_ID),
-      summary:
-        eventType === "sale"
-          ? t("cards.saleSummary", { quantity, item, amount: formatted })
-          : t("cards.purchaseSummary", { quantity, item, amount: formatted }),
+      summary: formatSalePurchaseConfirmation(eventType, data, t),
       headline:
         eventType === "sale"
           ? t("cards.saleHeadline", { quantity, item, amount: formatted })
           : t("cards.purchaseHeadline", { quantity, item, amount: formatted }),
       card: eventType === "sale" ? "sale" : "note",
       source: "text",
+      isQuestion: true,
     };
   }
 
@@ -252,6 +255,7 @@ export function AssistantWorkspace() {
   const feedRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
+  const confirmedEventRef = useRef<PendingEvent | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.visualViewport) return;
@@ -495,6 +499,7 @@ export function AssistantWorkspace() {
           return;
         }
 
+        setFormError(null);
         setPendingEvent(event);
         setIsManualModalOpen(true);
         return;
@@ -647,9 +652,11 @@ export function AssistantWorkspace() {
             event_type: "sale",
             data,
           },
-          summary: t("cards.saleSummary", { quantity, item, amount: formatAmount(amount, "ETB") }),
+          summary: formatSalePurchaseConfirmation("sale", data, t),
           headline: t("cards.saleHeadline", { quantity, item, amount: formatAmount(amount, "ETB") }),
           card: "sale",
+          source: "manual",
+          isQuestion: true,
         };
       }
 
@@ -664,9 +671,11 @@ export function AssistantWorkspace() {
           event_type: "purchase",
           data,
         },
-        summary: t("cards.purchaseSummary", { quantity, item, amount: formatAmount(amount, "ETB") }),
+        summary: formatSalePurchaseConfirmation("purchase", data, t),
         headline: t("cards.purchaseHeadline", { quantity, item, amount: formatAmount(amount, "ETB") }),
         card: "note",
+        source: "manual",
+        isQuestion: true,
       };
     }
 
@@ -806,6 +815,7 @@ export function AssistantWorkspace() {
 
   async function confirmManualEvent() {
     if (!pendingEvent || busyRef.current) return;
+    if (confirmedEventRef.current === pendingEvent) return;
 
     busyRef.current = true;
     setManualSubmitting(true);
@@ -855,6 +865,8 @@ export function AssistantWorkspace() {
 
         return;
       }
+
+      confirmedEventRef.current = pendingEvent;
 
       if (pendingEvent.card === "note") {
         pushFeed({
@@ -1339,15 +1351,20 @@ export function AssistantWorkspace() {
                 <div className="rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5 text-foreground">
                   {pendingEvent.summary}
 
-                  <p className="mt-2 text-sm text-muted">
-                    Record this?
-                  </p>
-
-                  {manualDate ? (
-                    <span className="mt-1 block text-xs text-muted">
-                      {t("manualModal.dateLabel", { date: manualDate })}
-                    </span>
+                  {!pendingEvent.isQuestion ? (
+                    <p className="mt-2 text-sm text-muted">
+                      {t("manualModal.recordPrompt")}
+                    </p>
                   ) : null}
+
+                  {(() => {
+                    const pendingDate = extractExplicitDate(pendingEvent.request.data);
+                    return pendingDate ? (
+                      <span className="mt-1 block text-xs text-muted">
+                        {t("manualModal.dateLabel", { date: pendingDate })}
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
 
                 {manualSubmitting ? (
@@ -1366,7 +1383,7 @@ export function AssistantWorkspace() {
 
                 {formError ? (
                   <p
-                    className="rounded-xl border border-border bg-surface-subtle px-3.5 py-2 text-sm text-foreground"
+                    className="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-sm text-foreground"
                     role="alert"
                   >
                     {formError}
@@ -1377,8 +1394,12 @@ export function AssistantWorkspace() {
                   <button
                     type="button"
                     onClick={() => {
-                      setPendingEvent(null);
-                      setFormError(null);
+                      if (pendingEvent.source === "text") {
+                        closeManual();
+                      } else {
+                        setPendingEvent(null);
+                        setFormError(null);
+                      }
                     }}
                     disabled={manualSubmitting}
                     className="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-border px-5 py-2.5 min-h-[44px] text-xs font-medium text-muted hover:text-foreground transition-colors disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 cursor-pointer"
@@ -1401,6 +1422,8 @@ export function AssistantWorkspace() {
                         />
                         <span>{t("manualModal.recordingInProgress")}</span>
                       </>
+                    ) : formError ? (
+                      t("manualModal.retryRecord")
                     ) : (
                       t("manualModal.confirmRecord")
                     )}

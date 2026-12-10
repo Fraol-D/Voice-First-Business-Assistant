@@ -766,5 +766,72 @@ test("request maps request timeout to TIMEOUT and respects external AbortSignal 
   }
 });
 
+test("createEvent returns ok only after committed 2xx response with event and rejects server or malformed failures", async () => {
+  const originalFetch = globalThis.fetch;
+  const samplePayload = {
+    business_id: "business_123",
+    language: "en",
+    event_type: "sale" as const,
+    data: { item: "sandals", quantity: 4, amount: 2000, currency: "ETB" },
+  };
+  const authHeaders = { Authorization: "Bearer valid-jwt-token" };
+
+  try {
+    // 201 Created with committed event -> ok: true
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          event: { id: "ev-201", event_type: "sale", data: samplePayload.data },
+          message: "Sale recorded.",
+        }),
+        { status: 201 },
+      );
+
+    const created = await createEvent(samplePayload, authHeaders);
+    assert.equal(created.ok, true);
+    if (created.ok) {
+      assert.equal(created.status, 201);
+      assert.equal(created.data.event.id, "ev-201");
+    }
+
+    // 500 server error -> ok: false (never claims saved)
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({ message: "Database commit failed." }),
+        { status: 500 },
+      );
+
+    const serverError = await createEvent(samplePayload, authHeaders);
+    assert.equal(serverError.ok, false);
+    if (!serverError.ok) {
+      assert.equal(serverError.status, 500);
+      assert.equal(serverError.message, "Database commit failed.");
+    }
+
+    // 200 with success: false -> ok: false
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({ success: false, message: "Could not save event." }),
+        { status: 200 },
+      );
+
+    const logicalFailure = await createEvent(samplePayload, authHeaders);
+    assert.equal(logicalFailure.ok, false);
+
+    // 201 missing committed event record -> ok: false
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({ success: true, message: "Saved?" }),
+        { status: 201 },
+      );
+
+    const missingEvent = await createEvent(samplePayload, authHeaders);
+    assert.equal(missingEvent.ok, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
 
