@@ -416,6 +416,25 @@
     "insufficientMessage": "በክምችት ያለው {available} {item} ብቻ ነው፣ ነገር ግን ይህ ሽያጭ ለ{requested} ነው።",
     "recordAnyway": "ለማንኛውም መዝግብ"
   },
+  "duplicateGuard": {
+    "warningBadge": "ተደጋጋሚ መዝገብ ሊሆን ይችላል",
+    "messageJustNow": "ይህንኑ ተመሳሳይ {eventType} ገና አሁን አስቀምጠዋል። እንደገና ይቀመጥ?",
+    "messageOneMinute": "ይህንኑ ተመሳሳይ {eventType} ከ1 ደቂቃ በፊት አስቀምጠዋል። እንደገና ይቀመጥ?",
+    "messageMinutes": "ይህንኑ ተመሳሳይ {eventType} ከ{minutes} ደቂቃ በፊት አስቀምጠዋል። እንደገና ይቀመጥ?",
+    "saveAgain": "እንደገና አስቀምጥ",
+    "dontSave": "አታስቀምጥ",
+    "skippedBadge": "ተዘሏል",
+    "skippedNote": "ተዘሏል — ይህ መዝገብ እንደገና አልተቀመጠም።",
+    "eventTypes": {
+      "sale": "ሽያጭ",
+      "expense": "ወጪ",
+      "purchase": "ግዢ",
+      "inventory_adjustment": "የክምችት ማስተካከያ",
+      "customer_debt": "የደንበኛ ዕዳ",
+      "debt_payment": "የዕዳ ክፍያ",
+      "default": "መዝገብ"
+    }
+  },
   "correction": {
     "badge": "ማሻሻያውን ያረጋግጡ",
     "updatedBadge": "ተዘምኗል",
