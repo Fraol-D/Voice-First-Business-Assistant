@@ -59,7 +59,48 @@ export type InterpretationResult =
 export type EventRecord = {
   id: string;
   event_type: string;
+  language?: string;
   data: Record<string, unknown>;
+  created_at?: string;
+  updated_at?: string | null;
+};
+
+export type ListEventsFilters = {
+  types?: readonly EventType[];
+  start?: string;
+  end?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export type ListEventsSuccess = {
+  success: true;
+  items: EventRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type GetEventSuccess = {
+  success: true;
+  event: EventRecord;
+};
+
+export type UpdateEventRequest = {
+  data: Record<string, unknown>;
+};
+
+export type UpdateEventSuccess = {
+  success: true;
+  event: EventRecord;
+  message: string;
+};
+
+export type DeleteEventSuccess = {
+  success: true;
+  event_id: string;
+  deleted_at: string;
+  message: string;
 };
 
 export type CreateEventSuccess = {

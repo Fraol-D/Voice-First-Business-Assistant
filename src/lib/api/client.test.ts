@@ -4,13 +4,17 @@ import {
   CREATE_EVENT_TIMEOUT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   createEvent,
+  deleteEvent,
   generateIdempotencyKey,
+  getEvent,
+  listEvents,
   queryBusiness,
   healthCheck,
   getAuthHeaders,
   getDashboardSummary,
   interpretText,
   request,
+  updateEvent,
 } from "./client";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -1113,6 +1117,327 @@ test("getDashboardSummary preserves optional currency_breakdown and inventory.al
       assert.deepEqual(res.data.currency_breakdown, {
         sales_today: { ETB: 3000, USD: 50 },
       });
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("listEvents builds query params, attaches Bearer auth, and parses paginated records", async () => {
+  let requestedUrl: string | null = null;
+  let capturedMethod: string | undefined;
+  let capturedAuth: string | null = null;
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    requestedUrl = typeof input === "string" ? input : input.toString();
+    capturedMethod = init?.method;
+    capturedAuth = new Headers(init?.headers).get("Authorization");
+    return new Response(
+      JSON.stringify({
+        success: true,
+        items: [
+          {
+            id: "evt_10",
+            event_type: "sale",
+            language: "en",
+            data: { item: "shoes", quantity: 2, amount: 4000, currency: "ETB", date: "2026-10-08" },
+            created_at: "2026-10-08T10:00:00Z",
+            updated_at: null,
+          },
+        ],
+        total: 25,
+        limit: 20,
+        offset: 0,
+      }),
+      { status: 200 },
+    );
+  };
+
+  try {
+    const result = await listEvents(
+      {
+        types: ["sale", "purchase"],
+        start: "2026-10-01",
+        end: "2026-10-31",
+        limit: 20,
+        offset: 0,
+      },
+      { Authorization: "Bearer records-jwt" },
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(capturedMethod, "GET");
+    assert.equal(capturedAuth, "Bearer records-jwt");
+    assert.equal(
+      requestedUrl,
+      "https://api.example.com/api/v1/events?types=sale%2Cpurchase&start=2026-10-01&end=2026-10-31&limit=20&offset=0",
+    );
+    if (result.ok) {
+      assert.equal(result.data.total, 25);
+      assert.equal(result.data.limit, 20);
+      assert.equal(result.data.offset, 0);
+      assert.equal(result.data.items.length, 1);
+      assert.equal(result.data.items[0].id, "evt_10");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("listEvents rejects unauthenticated request without calling fetch and maps 400 validation errors", async () => {
+  let fetchCalled = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    fetchCalled = true;
+    return new Response(
+      JSON.stringify({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "start date must be on or before end date." },
+      }),
+      { status: 400 },
+    );
+  };
+
+  try {
+    const unauth = await listEvents({ limit: 20, offset: 0 });
+    assert.equal(fetchCalled, false);
+    assert.equal(unauth.ok, false);
+    if (!unauth.ok) {
+      assert.equal(unauth.status, 401);
+      assert.equal(unauth.code, "UNAUTHORIZED");
+    }
+
+    const badRange = await listEvents(
+      { start: "2026-10-10", end: "2026-10-01" },
+      { Authorization: "Bearer records-jwt" },
+    );
+    assert.equal(fetchCalled, true);
+    assert.equal(badRange.ok, false);
+    if (!badRange.ok) {
+      assert.equal(badRange.status, 400);
+      assert.equal(badRange.code, "VALIDATION_ERROR");
+      assert.match(badRange.message, /start date/i);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("getEvent requests single record with auth and maps 404 to clear record-not-found message", async () => {
+  let requestedUrl: string | null = null;
+  let capturedMethod: string | undefined;
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async (input, init) => {
+      requestedUrl = typeof input === "string" ? input : input.toString();
+      capturedMethod = init?.method;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          event: {
+            id: "evt/special 1",
+            event_type: "expense",
+            language: "en",
+            data: { description: "Rent", amount: 5000, currency: "ETB", date: "2026-10-05" },
+            created_at: "2026-10-05T08:00:00Z",
+            updated_at: null,
+          },
+        }),
+        { status: 200 },
+      );
+    };
+
+    const okRes = await getEvent("evt/special 1", { Authorization: "Bearer jwt-1" });
+    assert.equal(okRes.ok, true);
+    assert.equal(capturedMethod, "GET");
+    assert.equal(requestedUrl, "https://api.example.com/api/v1/events/evt%2Fspecial%201");
+    if (okRes.ok) {
+      assert.equal(okRes.data.event.event_type, "expense");
+    }
+
+    // 404 with standard backend error envelope
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Record not found." },
+        }),
+        { status: 404 },
+      );
+    const notFoundEnvelope = await getEvent("missing-1", { Authorization: "Bearer jwt-1" });
+    assert.equal(notFoundEnvelope.ok, false);
+    if (!notFoundEnvelope.ok) {
+      assert.equal(notFoundEnvelope.status, 404);
+      assert.equal(notFoundEnvelope.code, "NOT_FOUND");
+      assert.equal(notFoundEnvelope.message, "Record not found.");
+    }
+
+    // 404 with generic FastAPI detail "Not Found" still maps to clear "Record not found."
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 });
+    const notFoundGeneric = await getEvent("missing-2", { Authorization: "Bearer jwt-1" });
+    assert.equal(notFoundGeneric.ok, false);
+    if (!notFoundGeneric.ok) {
+      assert.equal(notFoundGeneric.status, 404);
+      assert.equal(notFoundGeneric.code, "NOT_FOUND");
+      assert.equal(notFoundGeneric.message, "Record not found.");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("updateEvent sends PATCH with full data payload and maps 404 and 400 validation/clarification errors", async () => {
+  let requestedUrl: string | null = null;
+  let capturedMethod: string | undefined;
+  let capturedBody: string | null = null;
+  let capturedAuth: string | null = null;
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async (input, init) => {
+      requestedUrl = typeof input === "string" ? input : input.toString();
+      capturedMethod = init?.method;
+      capturedBody = typeof init?.body === "string" ? init.body : null;
+      capturedAuth = new Headers(init?.headers).get("Authorization");
+      return new Response(
+        JSON.stringify({
+          success: true,
+          event: {
+            id: "evt_42",
+            event_type: "sale",
+            language: "en",
+            data: { item: "shirts", quantity: 4, unit: "pcs", amount: 1200, currency: "ETB", date: "2026-10-08" },
+            created_at: "2026-10-08T08:00:00Z",
+            updated_at: "2026-10-08T09:30:00Z",
+          },
+          message: "sale updated: 4 shirts for 1,200 ETB",
+        }),
+        { status: 200 },
+      );
+    };
+
+    const updated = await updateEvent(
+      "evt_42",
+      { item: "shirts", quantity: 4, unit: "pcs", amount: 1200, currency: "ETB", date: "2026-10-08" },
+      { Authorization: "Bearer patch-jwt" },
+    );
+
+    assert.equal(updated.ok, true);
+    assert.equal(capturedMethod, "PATCH");
+    assert.equal(capturedAuth, "Bearer patch-jwt");
+    assert.equal(requestedUrl, "https://api.example.com/api/v1/events/evt_42");
+    assert.deepEqual(JSON.parse(capturedBody ?? "{}"), {
+      data: { item: "shirts", quantity: 4, unit: "pcs", amount: 1200, currency: "ETB", date: "2026-10-08" },
+    });
+    if (updated.ok) {
+      assert.equal(updated.data.event.updated_at, "2026-10-08T09:30:00Z");
+      assert.match(updated.data.message, /updated/i);
+    }
+
+    // 400 needs_clarification error shape
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          status: "needs_clarification",
+          message: "Amount must be greater than zero.",
+          missing_fields: ["amount"],
+        }),
+        { status: 400 },
+      );
+    const clarificationErr = await updateEvent(
+      "evt_42",
+      { item: "shirts", quantity: 4, amount: 0, currency: "ETB" },
+      { Authorization: "Bearer patch-jwt" },
+    );
+    assert.equal(clarificationErr.ok, false);
+    if (!clarificationErr.ok) {
+      assert.equal(clarificationErr.status, 400);
+      assert.equal(clarificationErr.kind, "clarification");
+      assert.deepEqual(clarificationErr.missing_fields, ["amount"]);
+      assert.equal(clarificationErr.message, "Amount must be greater than zero.");
+    }
+
+    // 404 not found
+    globalThis.fetch = async () => new Response(JSON.stringify({}), { status: 404 });
+    const missingErr = await updateEvent(
+      "evt_missing",
+      { item: "shirts", quantity: 4, amount: 1200, currency: "ETB" },
+      { Authorization: "Bearer patch-jwt" },
+    );
+    assert.equal(missingErr.ok, false);
+    if (!missingErr.ok) {
+      assert.equal(missingErr.status, 404);
+      assert.equal(missingErr.code, "NOT_FOUND");
+      assert.equal(missingErr.message, "Record not found.");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("deleteEvent sends DELETE with auth, handles idempotent 200, and maps 404", async () => {
+  let requestedUrl: string | null = null;
+  let capturedMethod: string | undefined;
+  let capturedAuth: string | null = null;
+  const originalFetch = globalThis.fetch;
+
+  try {
+    // Rejects unauthenticated without calling fetch
+    let called = false;
+    globalThis.fetch = async () => {
+      called = true;
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+    const unauth = await deleteEvent("evt_99");
+    assert.equal(called, false);
+    assert.equal(unauth.ok, false);
+
+    // Authorized DELETE -> 200
+    globalThis.fetch = async (input, init) => {
+      requestedUrl = typeof input === "string" ? input : input.toString();
+      capturedMethod = init?.method;
+      capturedAuth = new Headers(init?.headers).get("Authorization");
+      return new Response(
+        JSON.stringify({
+          success: true,
+          event_id: "evt_99",
+          deleted_at: "2026-10-08T12:00:00Z",
+          message: "Record deleted.",
+        }),
+        { status: 200 },
+      );
+    };
+
+    const deleted = await deleteEvent("evt_99", { Authorization: "Bearer del-jwt" });
+    assert.equal(deleted.ok, true);
+    assert.equal(capturedMethod, "DELETE");
+    assert.equal(capturedAuth, "Bearer del-jwt");
+    assert.equal(requestedUrl, "https://api.example.com/api/v1/events/evt_99");
+    if (deleted.ok) {
+      assert.equal(deleted.data.event_id, "evt_99");
+      assert.equal(deleted.data.deleted_at, "2026-10-08T12:00:00Z");
+      assert.equal(deleted.data.message, "Record deleted.");
+    }
+
+    // 404 not found
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Record not found." },
+        }),
+        { status: 404 },
+      );
+    const missing = await deleteEvent("evt_other_biz", { Authorization: "Bearer del-jwt" });
+    assert.equal(missing.ok, false);
+    if (!missing.ok) {
+      assert.equal(missing.status, 404);
+      assert.equal(missing.code, "NOT_FOUND");
+      assert.equal(missing.message, "Record not found.");
     }
   } finally {
     globalThis.fetch = originalFetch;
