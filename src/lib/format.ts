@@ -1,7 +1,7 @@
 const DEFAULT_CURRENCY = "ETB";
 
 const MONETARY_STRING_REGEX =
-  /^(?:((?:[A-Za-z]{3}|[Bb][Ii][Rr][Rr]|ብር)(?:\s+(?:[A-Za-z]{3}|[Bb][Ii][Rr][Rr]|ብር))*)\s*)?([+-]?\d[\d,]*(?:\.\d+)?)(?:\s*((?:[A-Za-z]{3}|[Bb][Ii][Rr][Rr]|ብር)(?:\s+(?:[A-Za-z]{3}|[Bb][Ii][Rr][Rr]|ብር))*))?$/;
+  /^(?:((?:[A-Za-z]{3}|[Bb][Ii][Rr][Rr]|ብር)(?:\s+(?:[A-Za-z]{3}|[Bb][Ii][Rr][Rr]|ብር))*)\s*)?([+-]?(?:\d[\d,]*(?:\.\d+)?|\.\d+))(?:\s*((?:[A-Za-z]{3}|[Bb][Ii][Rr][Rr]|ብር)(?:\s+(?:[A-Za-z]{3}|[Bb][Ii][Rr][Rr]|ብር))*))?$/;
 
 function normalizeCurrency(currency?: string | null): string | null {
   if (typeof currency !== "string") return null;

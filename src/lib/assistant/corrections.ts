@@ -274,6 +274,21 @@ export function buildSavedCardDisplay(
     };
   }
 
+  if (eventType === "sale_return") {
+    const item = readString(data, "item") ?? "";
+    const quantity = readNumber(data, "quantity") ?? 0;
+    const amount = readNumber(data, "amount") ?? 0;
+    const formatted = formatAmount(amount, currency);
+    return {
+      headline: t("cards.saleReturnHeadline", { quantity, item, amount: formatted }),
+      creditSummary: null,
+      noteText:
+        serverMessage ||
+        t("cards.saleReturnSummary", { quantity, item, amount: formatted }),
+      recordedItem: item || null,
+    };
+  }
+
   if (eventType === "expense") {
     const description = readString(data, "description") ?? "";
     const amount = readNumber(data, "amount") ?? 0;

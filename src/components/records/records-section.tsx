@@ -28,6 +28,7 @@ import { RecordDeleteDialog } from "./record-delete-dialog";
 const FILTER_OPTIONS: readonly RecordsTypeFilter[] = [
   "all",
   "sale",
+  "sale_return",
   "purchase",
   "expense",
   "customer_debt",
@@ -116,6 +117,8 @@ function getTypeBadgeClass(type: string): string {
   switch (type.toLowerCase()) {
     case "sale":
       return "bg-success/15 text-success border-success/20";
+    case "sale_return":
+      return "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/20";
     case "expense":
       return "bg-error/15 text-error border-error/20";
     case "purchase":

@@ -178,6 +178,7 @@ export function applyLocalStockDelta(
 ): LowStockItem[] {
   if (
     eventType !== "sale" &&
+    eventType !== "sale_return" &&
     eventType !== "purchase" &&
     eventType !== "inventory_adjustment"
   ) {

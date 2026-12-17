@@ -264,6 +264,7 @@ export function RecordEditModal({
           ) : null}
 
           {eventType === "sale" ||
+          eventType === "sale_return" ||
           eventType === "purchase" ||
           eventType === "inventory_adjustment" ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -387,6 +388,7 @@ export function RecordEditModal({
           ) : null}
 
           {eventType === "sale" ||
+          eventType === "sale_return" ||
           eventType === "customer_debt" ||
           eventType === "debt_payment" ? (
             <div>
@@ -398,7 +400,9 @@ export function RecordEditModal({
                   ? saleBreakdown && saleBreakdown.isCredit
                     ? t("manualModal.customerRequiredForCredit")
                     : t("manualModal.customerOptional")
-                  : t("manualModal.customer")}
+                  : eventType === "sale_return"
+                    ? t("manualModal.customerOptional")
+                    : t("manualModal.customer")}
               </label>
               <input
                 id="edit-customer"

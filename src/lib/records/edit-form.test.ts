@@ -491,3 +491,116 @@ test("validateAndBuildEventData validates sale paid_amount credit rules and debt
   assert.equal(zeroAmtRepay.ok, false);
   if (!zeroAmtRepay.ok) assert.equal(zeroAmtRepay.error.field, "amount");
 });
+
+test("sale_return edit form, decimal prices, zero-quantity rejection, and Addis business date fallback", () => {
+  // Missing currency defaults to ETB in createEditFormValues
+  const returnValues = createEditFormValues("sale_return", {
+    item: "cotton shirts",
+    quantity: 2,
+    amount: 450.75,
+    customer: "Hana",
+    date: "2026-12-18",
+  });
+  assert.equal(returnValues.item, "cotton shirts");
+  assert.equal(returnValues.quantity, "2");
+  assert.equal(returnValues.amount, "450.75");
+  assert.equal(returnValues.currency, "ETB");
+  assert.equal(returnValues.customer, "Hana");
+  assert.equal(returnValues.date, "2026-12-18");
+
+  // Valid sale_return edit with decimal amount and unknown keys preserved
+  const builtReturn = validateAndBuildEventData(
+    "sale_return",
+    {
+      ...returnValues,
+      quantity: "1.5",
+      amount: "337.50",
+      currency: "etb",
+    },
+    { unit: "pcs" },
+  );
+  assert.equal(builtReturn.ok, true);
+  if (builtReturn.ok) {
+    assert.deepEqual(builtReturn.data, {
+      item: "cotton shirts",
+      quantity: 1.5,
+      amount: 337.5,
+      currency: "ETB",
+      customer: "Hana",
+      date: "2026-12-18",
+      unit: "pcs",
+    });
+  }
+
+  // Clearing optional customer deletes it cleanly
+  const clearedCustomer = validateAndBuildEventData(
+    "sale_return",
+    { ...returnValues, customer: "   " },
+    { customer: "Hana" },
+  );
+  assert.equal(clearedCustomer.ok, true);
+  if (clearedCustomer.ok) {
+    assert.equal("customer" in clearedCustomer.data, false);
+  }
+
+  // Zero-quantity rejection with clear validation errors across sale, purchase, sale_return, inventory_adjustment
+  for (const type of ["sale", "purchase", "sale_return"] as const) {
+    const base = createEditFormValues(type, {
+      item: "shoes",
+      quantity: 1,
+      amount: 500,
+      currency: "ETB",
+    });
+    for (const zeroQty of ["0", "0.0", "-0"]) {
+      const res = validateAndBuildEventData(type, { ...base, quantity: zeroQty }, {});
+      assert.equal(res.ok, false, `Expected ${type} to reject quantity=${zeroQty}`);
+      if (!res.ok) {
+        assert.equal(res.error.field, "quantity");
+        assert.equal(res.error.messageKey, "validation.enterQuantity");
+      }
+    }
+  }
+
+  const baseAdj = createEditFormValues("inventory_adjustment", {
+    item: "shoes",
+    quantity: -1,
+    reason: "damaged",
+  });
+  for (const zeroQty of ["0", "0.0", "-0"]) {
+    const res = validateAndBuildEventData(
+      "inventory_adjustment",
+      { ...baseAdj, quantity: zeroQty },
+      {},
+    );
+    assert.equal(res.ok, false, `Expected inventory_adjustment to reject quantity=${zeroQty}`);
+    if (!res.ok) {
+      assert.equal(res.error.field, "quantity");
+      assert.equal(res.error.messageKey, "validation.enterAdjustmentQuantity");
+    }
+  }
+
+  // Display helpers for sale_return and midnight UTC+3 created_at fallback
+  const returnRecord: EventRecord = {
+    id: "evt_ret_midnight",
+    event_type: "sale_return",
+    data: {
+      item: "cotton shirts",
+      quantity: 2,
+      unit: "pcs",
+      amount: 450.5,
+      customer: "Hana",
+    },
+    created_at: "2026-12-17T22:30:00Z", // 2026-12-18 01:30:00 in Africa/Addis_Ababa
+  };
+  assert.equal(formatRecordPrimaryLabel(returnRecord), "cotton shirts");
+  assert.deepEqual(extractRecordSecondaryDetail(returnRecord), {
+    kind: "customer",
+    value: "Hana",
+  });
+  assert.equal(formatRecordQuantity(returnRecord), "2 pcs");
+  assert.deepEqual(extractRecordAmount(returnRecord), {
+    amount: 450.5,
+    currency: "ETB",
+  });
+  assert.equal(extractRecordDate(returnRecord), "2026-12-18");
+});

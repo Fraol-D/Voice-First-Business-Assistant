@@ -11,6 +11,7 @@ import {
   computeDuplicateMinutesAgo,
   decideDuplicateBeforeSave,
   findRecentDuplicate,
+  formatBusinessDate,
   formatDuplicateWarningMessage,
   formatLocalDate,
   type EventListItemLike,
@@ -23,9 +24,9 @@ function makeT(locale: Locale) {
   ) => formatTranslation(key, values, locale);
 }
 
-const NOW = new Date(2026, 11, 17, 14, 30, 0); // local 2026-12-17 14:30:00
-const TODAY = formatLocalDate(NOW);
-const YESTERDAY = formatLocalDate(new Date(2026, 11, 16, 14, 30, 0));
+const NOW = new Date("2026-12-17T11:30:00Z"); // 2026-12-17 14:30:00 Africa/Addis_Ababa
+const TODAY = formatBusinessDate(NOW);
+const YESTERDAY = formatBusinessDate(new Date("2026-12-16T11:30:00Z"));
 
 function minutesBeforeNow(minutes: number, extraSeconds = 0): string {
   return new Date(NOW.getTime() - (minutes * 60 + extraSeconds) * 1000).toISOString();
@@ -546,6 +547,7 @@ test("formatDuplicateWarningMessage formats just-now, 1 minute, and n minutes in
   for (const minutes of [0, 1, 5]) {
     for (const type of [
       "sale",
+      "sale_return",
       "expense",
       "purchase",
       "inventory_adjustment",
@@ -618,4 +620,163 @@ test("assistant workspace wires duplicate check before createEvent and leaves PA
   assert.match(modalSrc, /t\("duplicateGuard\.skippedBadge"\)/);
   assert.match(modalSrc, /t\("duplicateGuard\.skippedNote"\)/);
   assert.match(modalSrc, /confirmManualEvent\(\{\s*skipDuplicateCheck:\s*true\s*\}\)/);
+});
+
+test("findRecentDuplicate and formatDuplicateWarningMessage support sale_return", () => {
+  const tEn = makeT("en");
+  const tAm = makeT("am");
+
+  const savedReturn: EventRecord = {
+    id: "evt_ret_1",
+    event_type: "sale_return",
+    data: {
+      item: "Cotton Shirts",
+      quantity: 2,
+      amount: 450.5,
+      currency: "ETB",
+      customer: "Hana",
+      date: TODAY,
+    },
+    created_at: minutesBeforeNow(2),
+  };
+
+  // Matches singular/plural item, decimal amount, default ETB currency, and same customer
+  const match = findRecentDuplicate(
+    {
+      event_type: "sale_return",
+      data: {
+        item: "cotton shirt",
+        quantity: 2,
+        amount: 450.5,
+        customer: "  hana ",
+      },
+    },
+    [savedReturn],
+    NOW,
+  );
+  assert.strictEqual(match, savedReturn);
+
+  // Does not match a sale with identical fields
+  assert.equal(
+    findRecentDuplicate(
+      {
+        event_type: "sale",
+        data: {
+          item: "cotton shirt",
+          quantity: 2,
+          amount: 450.5,
+          customer: "Hana",
+        },
+      },
+      [savedReturn],
+      NOW,
+    ),
+    null,
+  );
+
+  // Does not match different customer
+  assert.equal(
+    findRecentDuplicate(
+      {
+        event_type: "sale_return",
+        data: {
+          item: "cotton shirt",
+          quantity: 2,
+          amount: 450.5,
+          customer: "Abebe",
+        },
+      },
+      [savedReturn],
+      NOW,
+    ),
+    null,
+  );
+
+  assert.equal(
+    formatDuplicateWarningMessage("sale_return", 2, tEn),
+    "You already saved this same return / refund 2 minutes ago. Save it again?",
+  );
+  const amMsg = formatDuplicateWarningMessage("sale_return", 2, tAm);
+  assert.equal(amMsg.includes("duplicateGuard."), false);
+  assert.match(amMsg, /ተመላሽ/);
+});
+
+test("formatBusinessDate uses Africa/Addis_Ababa (UTC+3) across midnight boundary and keeps duplicate detection aligned", () => {
+  // 2026-12-17T20:59:59Z is 2026-12-17 23:59:59 in Addis
+  assert.equal(formatBusinessDate(new Date("2026-12-17T20:59:59Z")), "2026-12-17");
+  // 2026-12-17T21:00:00Z is 2026-12-18 00:00:00 in Addis
+  assert.equal(formatBusinessDate(new Date("2026-12-17T21:00:00Z")), "2026-12-18");
+  // 2026-12-17T22:30:00Z is 2026-12-18 01:30:00 in Addis (00:00–02:59 UTC+3 window)
+  assert.equal(formatBusinessDate(new Date("2026-12-17T22:30:00Z")), "2026-12-18");
+  // 2026-12-17T23:59:59Z is 2026-12-18 02:59:59 in Addis
+  assert.equal(formatBusinessDate(new Date("2026-12-17T23:59:59Z")), "2026-12-18");
+
+  // Backward-compatible formatLocalDate remains exported and returns YYYY-MM-DD
+  assert.match(formatLocalDate(new Date("2026-12-17T22:30:00Z")), /^\d{4}-\d{2}-\d{2}$/);
+
+  // Between 00:00 and 02:59 Addis time, a candidate omitting date matches a backend-saved
+  // event stamped with the Addis business date ("2026-12-18") regardless of runtime TZ.
+  const addisEarlyMorning = new Date("2026-12-17T22:30:00Z"); // 01:30 Addis on 2026-12-18
+  const savedWithAddisDate: EventRecord = {
+    id: "evt_midnight_1",
+    event_type: "sale",
+    data: {
+      item: "coffee",
+      quantity: 2,
+      amount: 120,
+      currency: "ETB",
+      date: "2026-12-18",
+    },
+    created_at: "2026-12-17T22:27:00Z", // 3 minutes earlier
+  };
+  assert.strictEqual(
+    findRecentDuplicate(
+      {
+        event_type: "sale",
+        data: { item: "coffee", quantity: 2, amount: 120 },
+      },
+      [savedWithAddisDate],
+      addisEarlyMorning,
+    ),
+    savedWithAddisDate,
+  );
+
+  // Also matches when saved event omits data.date and defaults from created_at in Addis
+  const savedWithoutDate: EventRecord = {
+    id: "evt_midnight_nodate",
+    event_type: "sale",
+    data: { item: "coffee", quantity: 2, amount: 120, currency: "ETB" },
+    created_at: "2026-12-17T22:28:00Z",
+  };
+  assert.strictEqual(
+    findRecentDuplicate(
+      {
+        event_type: "sale",
+        data: { item: "coffee", quantity: 2, amount: 120 },
+      },
+      [savedWithoutDate],
+      addisEarlyMorning,
+    ),
+    savedWithoutDate,
+  );
+
+  // Crossing Addis midnight: 23:58 Addis (2026-12-17) vs 00:02 Addis (2026-12-18) do NOT collide
+  const justAfterMidnightAddis = new Date("2026-12-17T21:02:00Z"); // 00:02 Addis on 2026-12-18
+  const justBeforeMidnightSaved: EventRecord = {
+    id: "evt_before_midnight",
+    event_type: "sale",
+    data: { item: "coffee", quantity: 2, amount: 120, currency: "ETB" },
+    created_at: "2026-12-17T20:58:00Z", // 23:58 Addis on 2026-12-17
+  };
+  assert.equal(
+    findRecentDuplicate(
+      {
+        event_type: "sale",
+        data: { item: "coffee", quantity: 2, amount: 120 },
+      },
+      [justBeforeMidnightSaved],
+      justAfterMidnightAddis,
+    ),
+    null,
+  );
 });

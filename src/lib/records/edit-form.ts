@@ -1,4 +1,5 @@
 import { EVENT_TYPES, type EventRecord, type EventType } from "@/lib/api/types";
+import { formatBusinessDate } from "@/lib/assistant/duplicates";
 import { isValidIsoDate } from "@/lib/records/query";
 
 export const DEBT_DIRECTIONS = [
@@ -67,7 +68,10 @@ function readNumberString(data: Record<string, unknown>, key: string): string {
 
 function readCurrency(data: Record<string, unknown>): string {
   const raw = readString(data, "currency");
-  return raw ? raw.toUpperCase() : "ETB";
+  if (!raw || /^(?:birr|ብር)$/i.test(raw)) {
+    return "ETB";
+  }
+  return raw.toUpperCase();
 }
 
 /**
@@ -167,7 +171,11 @@ export function validateAndBuildEventData(
     return { ok: false, error: dateError };
   }
 
-  if (eventType === "sale" || eventType === "purchase") {
+  if (
+    eventType === "sale" ||
+    eventType === "purchase" ||
+    eventType === "sale_return"
+  ) {
     const item = values.item.trim();
     if (!item) {
       return {
@@ -256,6 +264,13 @@ export function validateAndBuildEventData(
         delete nextData.paid_amount;
       }
 
+      if (customer) {
+        nextData.customer = customer;
+      } else {
+        delete nextData.customer;
+      }
+    } else if (eventType === "sale_return") {
+      const customer = values.customer.trim();
       if (customer) {
         nextData.customer = customer;
       } else {
@@ -464,6 +479,7 @@ export function formatRecordPrimaryLabel(record: EventRecord): string {
   const data = record.data ?? {};
   switch (record.event_type) {
     case "sale":
+    case "sale_return":
     case "purchase":
     case "inventory_adjustment":
       return readString(data, "item") || "—";
@@ -495,7 +511,8 @@ export function extractRecordSecondaryDetail(
 ): RecordSecondaryDetail | null {
   const data = record.data ?? {};
   switch (record.event_type) {
-    case "sale": {
+    case "sale":
+    case "sale_return": {
       const customer = readString(data, "customer");
       return customer ? { kind: "customer", value: customer } : null;
     }
@@ -588,11 +605,19 @@ export function extractRecordDate(record: EventRecord): string | null {
     return dataDate;
   }
   if (typeof record.created_at === "string" && record.created_at.trim()) {
-    const isoPrefix = record.created_at.trim().slice(0, 10);
+    const trimmed = record.created_at.trim();
+    if (isValidIsoDate(trimmed)) {
+      return trimmed;
+    }
+    const parsedMs = Date.parse(trimmed);
+    if (Number.isFinite(parsedMs)) {
+      return formatBusinessDate(new Date(parsedMs));
+    }
+    const isoPrefix = trimmed.slice(0, 10);
     if (isValidIsoDate(isoPrefix)) {
       return isoPrefix;
     }
-    return record.created_at.trim();
+    return trimmed;
   }
   return null;
 }

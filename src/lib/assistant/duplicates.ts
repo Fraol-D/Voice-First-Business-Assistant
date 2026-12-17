@@ -70,6 +70,9 @@ export type DecideDuplicateBeforeSaveArgs<
 
 const KNOWN_EVENT_TYPES = new Set<string>(EVENT_TYPES);
 const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
+const STRICT_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ADDIS_TIME_ZONE = "Africa/Addis_Ababa";
+const ADDIS_UTC_OFFSET_MS = 3 * 60 * 60 * 1000;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -126,6 +129,31 @@ export function formatLocalDate(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Formats a Date as YYYY-MM-DD in the business timezone (Africa/Addis_Ababa, UTC+3)
+ * with a deterministic UTC+3 offset fallback if Intl timezone formatting is unavailable.
+ */
+export function formatBusinessDate(date: Date): string {
+  try {
+    const formatted = new Intl.DateTimeFormat("en-CA", {
+      timeZone: ADDIS_TIME_ZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(date);
+    if (STRICT_ISO_DATE_RE.test(formatted)) {
+      return formatted;
+    }
+  } catch {
+    // Fall back to deterministic UTC+3 offset (Ethiopia does not observe DST).
+  }
+  const shifted = new Date(date.getTime() + ADDIS_UTC_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(shifted.getUTCDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
 
@@ -244,7 +272,11 @@ function isMatchingEventData(
     return false;
   }
 
-  if (eventType === "sale" || eventType === "purchase") {
+  if (
+    eventType === "sale" ||
+    eventType === "purchase" ||
+    eventType === "sale_return"
+  ) {
     const candItem =
       typeof candidateData.item === "string" ? candidateData.item.trim() : "";
     const evItem =
@@ -415,7 +447,7 @@ export function findRecentDuplicate<T extends EventListItemLike>(
   if (candidateDateRaw === "malformed") {
     return null;
   }
-  const candidateDate = candidateDateRaw ?? formatLocalDate(now);
+  const candidateDate = candidateDateRaw ?? formatBusinessDate(now);
   const nowMs = now.getTime();
   const windowMs = windowMinutes * 60_000;
 
@@ -453,7 +485,7 @@ export function findRecentDuplicate<T extends EventListItemLike>(
     if (eventDateRaw === "malformed") {
       continue;
     }
-    const eventDate = eventDateRaw ?? formatLocalDate(new Date(createdMs));
+    const eventDate = eventDateRaw ?? formatBusinessDate(new Date(createdMs));
 
     if (
       !isMatchingEventData(

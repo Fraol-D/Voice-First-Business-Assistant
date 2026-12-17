@@ -224,4 +224,17 @@ test("buildSavedCardDisplay formats credit sales and debt payments consistently"
   );
   assert.equal(repaymentDisplay.headline, "Abebe paid back 400 ETB");
   assert.equal(repaymentDisplay.creditSummary, null);
+
+  const returnDisplay = buildSavedCardDisplay(
+    {
+      id: "evt_ret1",
+      event_type: "sale_return",
+      data: { item: "shirts", quantity: 2, amount: 450.5 },
+    },
+    "Return recorded.",
+    tEn,
+  );
+  assert.equal(returnDisplay.headline, "2 shirts · 450.50 ETB");
+  assert.equal(returnDisplay.creditSummary, null);
+  assert.equal(returnDisplay.recordedItem, "shirts");
 });

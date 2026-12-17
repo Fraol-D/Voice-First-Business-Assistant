@@ -1,5 +1,6 @@
 export const EVENT_TYPES = [
   "sale",
+  "sale_return",
   "expense",
   "purchase",
   "inventory_adjustment",
