@@ -4,9 +4,29 @@ export const EVENT_TYPES = [
   "purchase",
   "inventory_adjustment",
   "customer_debt",
+  "debt_payment",
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
+
+export type SaleEventData = {
+  item: string;
+  quantity: number;
+  amount: number;
+  currency?: string;
+  customer?: string | null;
+  paid_amount?: number | null;
+  date?: string | null;
+  unit?: string | null;
+};
+
+export type DebtPaymentEventData = {
+  customer: string;
+  amount: number;
+  currency?: string;
+  date?: string | null;
+  note?: string | null;
+};
 
 export type CreateEventRequest = {
   business_id: string;
@@ -29,15 +49,43 @@ export type InterpretPreviousResult = {
   question?: string;
 };
 
+export type RecentEventContext = {
+  id: string;
+  event_type: EventType;
+  item?: string;
+  quantity?: number;
+  amount?: number;
+  unit_price?: number;
+  currency?: string;
+  customer?: string;
+  paid_amount?: number;
+  date?: string;
+};
+
 export type InterpretContext = {
   original_text?: string;
   previous_result?: InterpretPreviousResult;
   known_items?: string[];
   known_items_total?: number;
   recent_items?: string[];
+  recent_event?: RecentEventContext;
 };
 
 export type ClarificationReplyKind = "info" | "busy";
+
+export type EventFieldChange = {
+  from: string | number | null;
+  to: string | number | null;
+};
+
+export type UpdateEventInterpretationResult = {
+  type: "update_event";
+  event_id: string;
+  event_type: EventType;
+  data: InterpretationEventData;
+  changes: Record<string, EventFieldChange>;
+  message?: string;
+};
 
 export type InterpretationResult =
   | {
@@ -45,6 +93,7 @@ export type InterpretationResult =
       event_type: EventType;
       data: InterpretationEventData;
     }
+  | UpdateEventInterpretationResult
   | {
       type: "query";
       query: string;
@@ -139,6 +188,13 @@ export type ApiFailureKind =
   | "clarification"
   | "busy";
 
+export type InsufficientStockDetails = {
+  item: string;
+  available: number;
+  requested: number;
+  unit: string | null;
+};
+
 export type ApiFailure = {
   ok: false;
   kind: ApiFailureKind;
@@ -149,6 +205,15 @@ export type ApiFailure = {
   reply_kind?: ClarificationReplyKind;
   retry_after_seconds?: number;
   status?: number;
+  details?: InsufficientStockDetails;
+};
+
+export type InsufficientStockFailure = ApiFailure & {
+  ok: false;
+  kind: "error";
+  code: "INSUFFICIENT_STOCK";
+  status: 409;
+  details: InsufficientStockDetails;
 };
 
 export type ApiSuccess<T> = {

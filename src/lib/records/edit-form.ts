@@ -12,6 +12,7 @@ export type RecordEditFormValues = {
   item: string;
   quantity: string;
   amount: string;
+  paid_amount: string;
   currency: string;
   customer: string;
   supplier: string;
@@ -19,6 +20,7 @@ export type RecordEditFormValues = {
   category: string;
   reason: string;
   direction: string;
+  note: string;
   date: string;
 };
 
@@ -86,6 +88,8 @@ export function createEditFormValues(
     item: readString(data, "item"),
     quantity: readNumberString(data, "quantity"),
     amount: readNumberString(data, "amount"),
+    paid_amount:
+      eventType === "sale" ? readNumberString(data, "paid_amount") : "",
     currency: eventType === "inventory_adjustment" ? "" : readCurrency(data),
     customer: readString(data, "customer"),
     supplier: readString(data, "supplier"),
@@ -93,6 +97,7 @@ export function createEditFormValues(
     category: readString(data, "category"),
     reason: readString(data, "reason"),
     direction,
+    note: readString(data, "note"),
     date: readString(data, "date"),
   };
 }
@@ -211,6 +216,46 @@ export function validateAndBuildEventData(
 
     if (eventType === "sale") {
       const customer = values.customer.trim();
+      const rawPaid = values.paid_amount.trim();
+
+      if (rawPaid !== "") {
+        const paid = parseFiniteNumber(rawPaid);
+        if (paid === null || paid < 0) {
+          return {
+            ok: false,
+            error: {
+              field: "paid_amount",
+              messageKey: "records.validation.invalidPaidAmount",
+              fallbackMessage: "Paid amount must be zero or greater.",
+            },
+          };
+        }
+        if (paid > amount) {
+          return {
+            ok: false,
+            error: {
+              field: "paid_amount",
+              messageKey: "records.validation.paidExceedsAmount",
+              fallbackMessage: "Paid amount cannot exceed the total sale amount.",
+            },
+          };
+        }
+        if (paid < amount && !customer) {
+          return {
+            ok: false,
+            error: {
+              field: "customer",
+              messageKey: "records.validation.customerRequiredForCredit",
+              fallbackMessage:
+                "Customer name is required when an amount is still owed.",
+            },
+          };
+        }
+        nextData.paid_amount = paid;
+      } else {
+        delete nextData.paid_amount;
+      }
+
       if (customer) {
         nextData.customer = customer;
       } else {
@@ -317,6 +362,50 @@ export function validateAndBuildEventData(
     return { ok: true, data: nextData };
   }
 
+  if (eventType === "debt_payment") {
+    const customer = values.customer.trim();
+    if (!customer) {
+      return {
+        ok: false,
+        error: {
+          field: "customer",
+          messageKey: "validation.enterCustomer",
+          fallbackMessage: "Enter the customer's name.",
+        },
+      };
+    }
+
+    const amount = parseFiniteNumber(values.amount);
+    if (amount === null || amount <= 0) {
+      return {
+        ok: false,
+        error: {
+          field: "amount",
+          messageKey: "validation.enterAmount",
+          fallbackMessage: "Amount must be greater than zero.",
+        },
+      };
+    }
+
+    const currencyResult = validateCurrency(values.currency);
+    if (!currencyResult.ok) {
+      return currencyResult;
+    }
+
+    nextData.customer = customer;
+    nextData.amount = amount;
+    nextData.currency = currencyResult.value;
+
+    const note = values.note.trim();
+    if (note) {
+      nextData.note = note;
+    } else {
+      delete nextData.note;
+    }
+
+    return { ok: true, data: nextData };
+  }
+
   // customer_debt
   const customer = values.customer.trim();
   if (!customer) {
@@ -381,6 +470,7 @@ export function formatRecordPrimaryLabel(record: EventRecord): string {
     case "expense":
       return readString(data, "description") || readString(data, "category") || "—";
     case "customer_debt":
+    case "debt_payment":
       return readString(data, "customer") || "—";
     default:
       return (
@@ -393,7 +483,7 @@ export function formatRecordPrimaryLabel(record: EventRecord): string {
 }
 
 export type RecordSecondaryDetail = {
-  kind: "customer" | "supplier" | "category" | "direction" | "reason";
+  kind: "customer" | "supplier" | "category" | "direction" | "reason" | "note";
   value: string;
 };
 
@@ -420,6 +510,10 @@ export function extractRecordSecondaryDetail(
     case "customer_debt": {
       const direction = readString(data, "direction");
       return direction ? { kind: "direction", value: direction } : null;
+    }
+    case "debt_payment": {
+      const note = readString(data, "note");
+      return note ? { kind: "note", value: note } : null;
     }
     case "inventory_adjustment": {
       const reason = readString(data, "reason");

@@ -1,10 +1,12 @@
 import type {
   CreateEventRequest,
   DashboardResponse,
+  EventFieldChange,
   EventType,
   InterpretContext,
   InterpretationEventData,
   InterpretationResult,
+  RecentEventContext,
 } from "@/lib/api/types";
 import { selectRelevantKnownItems } from "@/lib/assistant/item-context";
 
@@ -15,6 +17,7 @@ export type InterpretItemHints = {
   knownItems?: readonly string[];
   knownItemsTotal?: number;
   recentItems?: readonly string[];
+  recentEvent?: RecentEventContext | null;
 };
 
 /**
@@ -69,6 +72,14 @@ export type AssistantTurnResolution =
       data: InterpretationEventData;
     }
   | {
+      action: "await_update_confirmation";
+      eventId: string;
+      eventType: EventType;
+      data: InterpretationEventData;
+      changes: Record<string, EventFieldChange>;
+      message?: string;
+    }
+  | {
       action: "query";
       query: string;
     };
@@ -109,6 +120,15 @@ export function isTextEventReady(
   if (eventType === "inventory_adjustment") {
     const quantity = numberField(data, "quantity");
     return textField(data, "item") !== null && quantity !== null && quantity !== 0;
+  }
+
+  if (eventType === "debt_payment") {
+    const amount = numberField(data, "amount");
+    return (
+      textField(data, "customer") !== null &&
+      amount !== null &&
+      amount > 0
+    );
   }
 
   return (
@@ -402,6 +422,21 @@ function suppliesTransactionFacts(
     return true;
   }
 
+  const asksCustomer = missing.some((field) => field === "customer");
+  if (
+    asksCustomer &&
+    !isBusinessQuery(normalized) &&
+    !isQuestionStarter(normalized)
+  ) {
+    const withoutPolite = normalized
+      .replace(POLITE_PREFIX_RE, "")
+      .replace(/[.!?]+$/g, "")
+      .trim();
+    if (withoutPolite.length > 0 && !isSocialOrChatter(withoutPolite)) {
+      return true;
+    }
+  }
+
   return false;
 }
 
@@ -684,11 +719,14 @@ export function buildInterpretationContext(
           : undefined;
   }
 
+  const recentEvent = hints?.recentEvent ?? null;
+
   if (
     !pending &&
     knownItems.length === 0 &&
     recentItems.length === 0 &&
-    knownItemsTotal === undefined
+    knownItemsTotal === undefined &&
+    !recentEvent
   ) {
     return null;
   }
@@ -710,6 +748,9 @@ export function buildInterpretationContext(
   }
   if (recentItems.length > 0) {
     context.recent_items = recentItems;
+  }
+  if (recentEvent) {
+    context.recent_event = { ...recentEvent };
   }
   return context;
 }
@@ -894,6 +935,19 @@ export function resolveAssistantTurn(args: {
       action: "await_confirmation",
       eventType: args.interpretation.event_type,
       data: eventDataForConfirmation(args.interpretation.data),
+    };
+  }
+
+  if (args.interpretation.type === "update_event") {
+    return {
+      action: "await_update_confirmation",
+      eventId: args.interpretation.event_id,
+      eventType: args.interpretation.event_type,
+      data: eventDataForConfirmation(args.interpretation.data),
+      changes: args.interpretation.changes,
+      ...(args.interpretation.message
+        ? { message: args.interpretation.message }
+        : {}),
     };
   }
 

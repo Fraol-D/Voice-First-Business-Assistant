@@ -172,7 +172,15 @@
     "inventorySummary": "Inventory adjustment: {quantity} {item} · {reason}",
     "debtSummary": "Customer debt: {customer} · {amount} · {direction}",
     "debtDirectionOwedToBusiness": "Customer owes the business",
-    "debtDirectionOwedByBusiness": "Business owes the customer"
+    "debtDirectionOwedByBusiness": "Business owes the customer",
+    "debtPaymentRecorded": "Debt Payment Recorded",
+    "debtPaymentHeadline": "{customer} paid back {amount}",
+    "debtPaymentCustomerOnly": "{customer} made a debt payment",
+    "debtPaymentAmountOnly": "Debt payment of {amount}",
+    "debtPaymentFallback": "Debt payment",
+    "debtPaymentSummary": "Debt payment: {customer} paid back {amount}",
+    "saleCreditWithCustomer": "Paid {paid} · {customer} owes {owed}",
+    "saleCreditSummary": "Paid {paid} · Owed {owed}"
   },
   "manualModal": {
     "badge": "Manual Recording",
@@ -203,8 +211,15 @@
       "expense": "Expense",
       "purchase": "Purchase",
       "inventory_adjustment": "Inventory adjustment",
-      "customer_debt": "Customer debt"
+      "customer_debt": "Customer debt",
+      "debt_payment": "Debt payment"
     },
+    "paidAmount": "Paid amount (optional)",
+    "paidAmountPlaceholder": "Leave blank if paid in full",
+    "paidAmountHint": "Remaining owed: {owed}",
+    "customerRequiredForCredit": "Customer (required for credit)",
+    "noteOptional": "Note (optional)",
+    "notePlaceholder": "e.g. Paid for shirts",
     "description": "Description",
     "descriptionPlaceholder": "e.g. Transport, electricity",
     "category": "Category (optional)",
@@ -301,6 +316,7 @@
       "purchase": "Purchases",
       "expense": "Expenses",
       "customer_debt": "Debts",
+      "debt_payment": "Debt payments",
       "inventory_adjustment": "Inventory adjustments",
       "startDate": "Start date",
       "endDate": "End date",
@@ -319,13 +335,16 @@
       "purchase": "Purchase",
       "expense": "Expense",
       "customer_debt": "Debt",
+      "debt_payment": "Repayment",
       "inventory_adjustment": "Adjustment"
     },
     "details": {
       "customer": "Customer: {value}",
       "supplier": "Supplier: {value}",
       "category": "Category: {value}",
-      "reason": "Reason: {value}"
+      "reason": "Reason: {value}",
+      "note": "Note: {value}",
+      "paidOwed": "Paid {paid} · Owed {owed}"
     },
     "actions": {
       "edit": "Edit",
@@ -353,6 +372,10 @@
       "currency": "Currency (3-letter code)",
       "currencyPlaceholder": "e.g. ETB",
       "amount": "Amount",
+      "paidAmount": "Paid amount (optional)",
+      "paidAmountPlaceholder": "Leave blank if paid in full",
+      "note": "Note (optional)",
+      "notePlaceholder": "e.g. Cash repayment",
       "date": "Date",
       "save": "Save changes",
       "saving": "Saving…",
@@ -371,7 +394,10 @@
       "invalidDate": "Date must be a valid YYYY-MM-DD date.",
       "invalidStart": "Start date must be a valid date.",
       "invalidEnd": "End date must be a valid date.",
-      "startAfterEnd": "Start date must be on or before end date."
+      "startAfterEnd": "Start date must be on or before end date.",
+      "invalidPaidAmount": "Paid amount must be zero or greater.",
+      "paidExceedsAmount": "Paid amount cannot exceed the total sale amount.",
+      "customerRequiredForCredit": "Customer name is required when an amount is still owed."
     },
     "undo": {
       "button": "Undo",
@@ -383,6 +409,38 @@
     "feedback": {
       "updated": "Record updated.",
       "deleted": "Record deleted."
+    }
+  },
+  "stockGuard": {
+    "warningBadge": "Low stock warning",
+    "insufficientMessage": "Only {available} {item} in stock, but this sale is for {requested}.",
+    "recordAnyway": "Record anyway"
+  },
+  "correction": {
+    "badge": "Confirm Update",
+    "updatedBadge": "Updated",
+    "title": "Update your last record?",
+    "confirm": "Confirm",
+    "saving": "Updating…",
+    "appliedNote": "Record updated.",
+    "cancelledNote": "Update cancelled. Original record kept.",
+    "unknownRecord": "I couldn't find that recent record to update. Please edit it from the Records section on your Dashboard.",
+    "recordMissing": "That record no longer exists and could not be updated.",
+    "noneValue": "none",
+    "fields": {
+      "item": "Item",
+      "quantity": "Quantity",
+      "amount": "Amount",
+      "paid_amount": "Paid",
+      "customer": "Customer",
+      "supplier": "Supplier",
+      "description": "Description",
+      "category": "Category",
+      "reason": "Reason",
+      "direction": "Direction",
+      "date": "Date",
+      "currency": "Currency",
+      "note": "Note"
     }
   }
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { formatTranslation } from "@/lib/i18n";
 import {
   buildEventsQueryParams,
   buildEventsQueryString,
@@ -142,4 +143,38 @@ test("clampOffsetAfterDelete steps back a page when deleting the last item on a 
     clampOffsetAfterDelete({ totalAfterDelete: 40, limit: 20, currentOffset: 40 }),
     20,
   );
+});
+
+test("debt_payment records filter serializes cleanly and has EN/AM filter and badge labels", () => {
+  const filters = buildFiltersFromUiState({
+    typeFilter: "debt_payment",
+    start: "2026-10-01",
+    end: "2026-10-31",
+    limit: 20,
+    offset: 0,
+  });
+  assert.deepEqual(filters, {
+    types: ["debt_payment"],
+    start: "2026-10-01",
+    end: "2026-10-31",
+    limit: 20,
+    offset: 0,
+  });
+  assert.equal(
+    buildEventsQueryString({ types: ["customer_debt", "debt_payment"] }),
+    "?types=customer_debt%2Cdebt_payment",
+  );
+
+  for (const key of [
+    "records.filters.debt_payment",
+    "records.badges.debt_payment",
+    "manualModal.types.debt_payment",
+  ]) {
+    const en = formatTranslation(key, undefined, "en");
+    const am = formatTranslation(key, undefined, "am");
+    assert.notEqual(en, key);
+    assert.notEqual(am, key);
+    assert.ok(en.trim().length > 0);
+    assert.ok(am.trim().length > 0);
+  }
 });

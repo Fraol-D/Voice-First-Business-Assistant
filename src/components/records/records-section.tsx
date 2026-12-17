@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { listEvents } from "@/lib/api/client";
-import type { EventRecord } from "@/lib/api/types";
+import type { EventRecord, LowStockItem } from "@/lib/api/types";
 import { formatAmount } from "@/lib/format";
 import {
   buildFiltersFromUiState,
@@ -20,6 +20,7 @@ import {
   formatRecordQuantity,
   isEventType,
 } from "@/lib/records/edit-form";
+import { formatSalePaidOwedCompact } from "@/lib/records/credit";
 import { useTranslation } from "@/lib/i18n";
 import { RecordEditModal } from "./record-edit-modal";
 import { RecordDeleteDialog } from "./record-delete-dialog";
@@ -30,6 +31,7 @@ const FILTER_OPTIONS: readonly RecordsTypeFilter[] = [
   "purchase",
   "expense",
   "customer_debt",
+  "debt_payment",
   "inventory_adjustment",
 ];
 
@@ -120,6 +122,8 @@ function getTypeBadgeClass(type: string): string {
       return "bg-accent/15 text-accent border-accent/20";
     case "customer_debt":
       return "bg-warning/15 text-warning border-warning/20";
+    case "debt_payment":
+      return "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20";
     case "inventory_adjustment":
       return "bg-foreground/10 text-foreground border-border";
     default:
@@ -131,6 +135,7 @@ export interface RecordsSectionProps {
   enabled: boolean;
   previewMode?: boolean;
   refreshToken?: number;
+  knownStock?: readonly LowStockItem[];
   onRecordsMutated?: () => void | Promise<void>;
 }
 
@@ -138,6 +143,7 @@ export function RecordsSection({
   enabled,
   previewMode = false,
   refreshToken = 0,
+  knownStock = [],
   onRecordsMutated,
 }: RecordsSectionProps) {
   const { t } = useTranslation();
@@ -554,6 +560,10 @@ export function RecordsSection({
                   const secondaryLabel = renderSecondaryText(record);
                   const quantityLabel = formatRecordQuantity(record);
                   const amountInfo = extractRecordAmount(record);
+                  const paidOwedLabel =
+                    record.event_type === "sale"
+                      ? formatSalePaidOwedCompact(record.data, t)
+                      : null;
                   const dateLabel = extractRecordDate(record);
 
                   return (
@@ -582,9 +592,16 @@ export function RecordsSection({
                         {quantityLabel ?? "—"}
                       </td>
                       <td className="py-3 px-4 align-middle text-right whitespace-nowrap font-display font-semibold text-xs sm:text-sm text-foreground">
-                        {amountInfo
-                          ? formatAmount(amountInfo.amount, amountInfo.currency)
-                          : "—"}
+                        <div>
+                          {amountInfo
+                            ? formatAmount(amountInfo.amount, amountInfo.currency)
+                            : "—"}
+                        </div>
+                        {paidOwedLabel ? (
+                          <div className="text-[11px] font-inter font-medium text-warning">
+                            {paidOwedLabel}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="py-3 px-4 align-middle whitespace-nowrap text-xs text-muted">
                         {dateLabel ?? "—"}
@@ -624,6 +641,10 @@ export function RecordsSection({
               const secondaryLabel = renderSecondaryText(record);
               const quantityLabel = formatRecordQuantity(record);
               const amountInfo = extractRecordAmount(record);
+              const paidOwedLabel =
+                record.event_type === "sale"
+                  ? formatSalePaidOwedCompact(record.data, t)
+                  : null;
               const dateLabel = extractRecordDate(record);
 
               return (
@@ -655,6 +676,11 @@ export function RecordsSection({
                       {quantityLabel ? (
                         <div className="text-xs text-muted mt-0.5">
                           {t("records.columns.quantity")}: {quantityLabel}
+                        </div>
+                      ) : null}
+                      {paidOwedLabel ? (
+                        <div className="text-xs font-medium text-warning mt-0.5">
+                          {paidOwedLabel}
                         </div>
                       ) : null}
                     </div>
@@ -738,6 +764,7 @@ export function RecordsSection({
           key={editingRecord.id}
           record={editingRecord}
           previewMode={previewMode}
+          knownStock={knownStock}
           onClose={() => setEditingRecord(null)}
           onSaved={handleRecordSaved}
         />

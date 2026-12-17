@@ -4,7 +4,11 @@ import React, { useState, useRef, useEffect, type FormEvent } from "react";
 import Link from "next/link";
 import { VoiceOrb } from "./voice-orb";
 import { AssistantVoiceControl } from "@/components/voxide/assistant-voice-control";
-import { SaleExpenseCard, ClarificationCard } from "./structured-cards";
+import {
+  SaleExpenseCard,
+  ClarificationCard,
+  UpdateConfirmationCard,
+} from "./structured-cards";
 import {
   createEvent,
   deleteEvent,
@@ -12,7 +16,9 @@ import {
   getDashboardSummary,
   healthCheck,
   interpretText,
+  isInsufficientStockFailure,
   queryBusiness,
+  updateEvent,
 } from "@/lib/api/client";
 import {
   createUndoExecutor,
@@ -22,9 +28,32 @@ import {
 } from "@/lib/records/undo";
 import type {
   CreateEventRequest,
+  EventFieldChange,
   EventType,
+  InsufficientStockDetails,
   InterpretationEventData,
+  LowStockItem,
+  RecentEventContext,
 } from "@/lib/api/types";
+import {
+  applyLocalStockDelta,
+  checkSaleOversellWarning,
+  extractInventoryStockList,
+  formatInsufficientStockMessage,
+} from "@/lib/assistant/stock-guard";
+import {
+  buildRecentEventContext,
+  buildSavedCardDisplay,
+  clearRecentEventIfMatches,
+  doesUpdateMatchRecentEvent,
+  formatUpdateChangesSummary,
+} from "@/lib/assistant/corrections";
+import {
+  extractDebtPaymentNote,
+  extractSalePaymentBreakdown,
+  formatDebtPaymentHeadline,
+  formatSalePaymentSummary,
+} from "@/lib/records/credit";
 import {
   buildTextEventRequest,
   CANCELLED_BADGE_KEY,
@@ -74,9 +103,10 @@ export type FeedItem =
   | {
       id: string;
       kind: "assistant-sale-expense";
-      type: "sale" | "expense";
+      type: "sale" | "expense" | "debt_payment";
       headline: string;
       subtitle?: string;
+      creditSummary?: string | null;
       timestamp: string;
       eventId?: string;
       recordedItem?: string | null;
@@ -104,6 +134,20 @@ export type FeedItem =
       question: string;
       options: string[];
       timestamp: string;
+    }
+  | {
+      id: string;
+      kind: "assistant-update-confirm";
+      eventId: string;
+      eventType: EventType;
+      data: InterpretationEventData;
+      changes: Record<string, EventFieldChange>;
+      message?: string;
+      previousQuantityForSameItem?: number;
+      status: "pending" | "saving" | "confirmed" | "cancelled";
+      error?: string | null;
+      oversellConflict?: InsufficientStockDetails | null;
+      timestamp: string;
     };
 
 
@@ -115,7 +159,7 @@ type PendingEvent = {
   idempotencyKey: string;
   summary: string;
   headline: string;
-  card: "sale" | "expense" | "note";
+  card: "sale" | "expense" | "debt_payment" | "note";
   source?: "text" | "manual";
   isQuestion?: boolean;
 };
@@ -205,6 +249,20 @@ function pendingEventFromInterpretation(
     };
   }
 
+  if (eventType === "debt_payment") {
+    if (!isTextEventReady(eventType, data)) return null;
+
+    const headline = formatDebtPaymentHeadline(data, t);
+    return {
+      request: buildTextEventRequest(eventType, data, locale, MVP_BUSINESS_ID),
+      idempotencyKey: generateIdempotencyKey(),
+      summary: headline,
+      headline,
+      card: "debt_payment",
+      source: "text",
+    };
+  }
+
   if (!isTextEventReady(eventType, data)) return null;
 
   const customer = textValue(data, "customer") ?? "";
@@ -265,6 +323,9 @@ export function AssistantWorkspace() {
   >("checking");
   const [manualSubmitting, setManualSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [oversellConflict, setOversellConflict] =
+    useState<InsufficientStockDetails | null>(null);
+  const [knownStock, setKnownStock] = useState<LowStockItem[]>([]);
   const [pendingEvent, setPendingEvent] = useState<PendingEvent | null>(null);
   const [pendingClarification, setPendingClarification] =
     useState<PendingClarification | null>(null);
@@ -276,6 +337,7 @@ export function AssistantWorkspace() {
   const [manualItem, setManualItem] = useState("");
   const [manualQuantity, setManualQuantity] = useState("");
   const [manualAmount, setManualAmount] = useState("");
+  const [manualPaidAmount, setManualPaidAmount] = useState("");
   const [manualCustomer, setManualCustomer] = useState("");
   const [manualSupplier, setManualSupplier] = useState("");
   const [manualDescription, setManualDescription] = useState("");
@@ -283,6 +345,7 @@ export function AssistantWorkspace() {
   const [manualReason, setManualReason] = useState("");
   const [manualDirection, setManualDirection] =
     useState("owed_to_business");
+  const [manualNote, setManualNote] = useState("");
   const [manualDate, setManualDate] = useState("");
 
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -297,6 +360,7 @@ export function AssistantWorkspace() {
   const knownItemsRef = useRef<string[]>([]);
   const knownItemsTotalRef = useRef<number | null>(null);
   const recentItemsRef = useRef<string[]>([]);
+  const recentEventRef = useRef<RecentEventContext | null>(null);
   const feedItemsRef = useRef<FeedItem[]>([]);
   const undoExecutorRef = useRef<ReturnType<typeof createUndoExecutor> | null>(
     null,
@@ -321,11 +385,37 @@ export function AssistantWorkspace() {
     return () => window.clearInterval(id);
   }, [hasActiveRetryCountdown]);
 
+  function refreshInventorySnapshot() {
+    getDashboardSummary()
+      .then((res) => {
+        if (!res.ok) return;
+        setKnownStock(extractInventoryStockList(res.data));
+        const inventoryItems = extractDashboardInventoryItems(res.data);
+        if (inventoryItems.length > 0) {
+          knownItemsRef.current = mergeKnownItems(
+            inventoryItems,
+            recentItemsRef.current,
+          );
+        }
+        const inventoryTotal = extractDashboardInventoryTotal(res.data);
+        if (inventoryTotal !== undefined) {
+          knownItemsTotalRef.current = Math.max(
+            inventoryTotal,
+            knownItemsRef.current.length,
+          );
+        }
+      })
+      .catch(() => {
+        // Non-blocking best-effort inventory refresh.
+      });
+  }
+
   useEffect(() => {
     let active = true;
     getDashboardSummary()
       .then((res) => {
         if (!active || !res.ok) return;
+        setKnownStock(extractInventoryStockList(res.data));
         const inventoryItems = extractDashboardInventoryItems(res.data);
         if (inventoryItems.length > 0) {
           knownItemsRef.current = mergeKnownItems(
@@ -484,6 +574,7 @@ export function AssistantWorkspace() {
             ? { knownItemsTotal: knownItemsTotalRef.current }
             : {}),
           recentItems: recentItemsRef.current,
+          recentEvent: recentEventRef.current,
         },
       );
 
@@ -632,8 +723,53 @@ export function AssistantWorkspace() {
         }
 
         setFormError(null);
+        setOversellConflict(null);
         setPendingEvent(event);
         setIsManualModalOpen(true);
+        return;
+      }
+
+      if (resolution.action === "await_update_confirmation") {
+        const matched = doesUpdateMatchRecentEvent(
+          resolution.eventId,
+          recentEventRef.current,
+        );
+        if (!matched) {
+          pushFeed({
+            id: nextId("answer"),
+            kind: "assistant-note",
+            badge: t(QUERY_ANSWER_BADGE_KEY),
+            tone: "answer",
+            text: t("correction.unknownRecord"),
+            timestamp: t("common.justNow"),
+          });
+          return;
+        }
+
+        const currentRecent = recentEventRef.current;
+        const sameItemSale =
+          resolution.eventType === "sale" &&
+          currentRecent?.event_type === "sale" &&
+          typeof currentRecent.item === "string" &&
+          typeof resolution.data.item === "string" &&
+          currentRecent.item.trim().toLowerCase() ===
+            resolution.data.item.trim().toLowerCase();
+
+        pushFeed({
+          id: nextId("update-confirm"),
+          kind: "assistant-update-confirm",
+          eventId: resolution.eventId,
+          eventType: resolution.eventType,
+          data: resolution.data,
+          changes: resolution.changes,
+          message: resolution.message,
+          previousQuantityForSameItem:
+            sameItemSale && typeof currentRecent?.quantity === "number"
+              ? currentRecent.quantity
+              : undefined,
+          status: "pending",
+          timestamp: t("common.justNow"),
+        });
         return;
       }
 
@@ -791,6 +927,21 @@ export function AssistantWorkspace() {
 
       if (manualEventType === "sale") {
         const customer = manualCustomer.trim();
+        const rawPaid = manualPaidAmount.trim();
+
+        if (rawPaid !== "") {
+          const paid = Number(rawPaid);
+          if (!Number.isFinite(paid) || paid < 0) {
+            return { error: t("records.validation.invalidPaidAmount") };
+          }
+          if (paid > amount) {
+            return { error: t("records.validation.paidExceedsAmount") };
+          }
+          if (paid < amount && !customer) {
+            return { error: t("records.validation.customerRequiredForCredit") };
+          }
+          data.paid_amount = paid;
+        }
 
         if (customer) data.customer = customer;
 
@@ -906,6 +1057,43 @@ export function AssistantWorkspace() {
       };
     }
 
+    if (manualEventType === "debt_payment") {
+      const customer = manualCustomer.trim();
+
+      if (!customer) {
+        return { error: t("validation.enterCustomer") };
+      }
+
+      const amount = positiveNumber(manualAmount, "Amount", t("validation.enterAmount"));
+
+      if (typeof amount === "string") {
+        return { error: amount };
+      }
+
+      data.customer = customer;
+      data.amount = amount;
+      data.currency = "ETB";
+
+      const note = manualNote.trim();
+      if (note) data.note = note;
+
+      const headline = formatDebtPaymentHeadline(data, t);
+
+      return {
+        request: {
+          business_id: MVP_BUSINESS_ID,
+          language: locale,
+          event_type: "debt_payment",
+          data,
+        },
+        idempotencyKey: generateIdempotencyKey(),
+        summary: headline,
+        headline,
+        card: "debt_payment",
+        source: "manual",
+      };
+    }
+
     const customer = manualCustomer.trim();
 
     if (!customer) {
@@ -957,6 +1145,7 @@ export function AssistantWorkspace() {
 
     if ("error" in built) {
       setFormError(built.error);
+      setOversellConflict(null);
       setPendingEvent(null);
       setPendingClarification(null);
       setActiveClarificationId(null);
@@ -964,26 +1153,40 @@ export function AssistantWorkspace() {
     }
 
     setFormError(null);
+    setOversellConflict(null);
     setPendingEvent(built);
   }
 
-  async function confirmManualEvent() {
+  async function confirmManualEvent(options?: { allowOversell?: boolean }) {
     if (!pendingEvent || busyRef.current) return;
     if (confirmedEventRef.current === pendingEvent) return;
 
     busyRef.current = true;
     setManualSubmitting(true);
     setFormError(null);
+    setOversellConflict(null);
 
     try {
-      const result = await confirmRecordedEvent(
-        pendingEvent.request,
-        createEvent,
-        pendingEvent.idempotencyKey,
-      );
+      const result = options?.allowOversell
+        ? await confirmRecordedEvent(
+            pendingEvent.request,
+            (req, headers, opts) =>
+              createEvent(req, headers, { ...opts, allowOversell: true }),
+            pendingEvent.idempotencyKey,
+          )
+        : await confirmRecordedEvent(
+            pendingEvent.request,
+            createEvent,
+            pendingEvent.idempotencyKey,
+          );
 
       if (!result.ok) {
         setFormError(result.message);
+
+        if (isInsufficientStockFailure(result)) {
+          setOversellConflict(result.details);
+          return;
+        }
 
         if (result.kind === "clarification") {
           if (
@@ -1022,8 +1225,20 @@ export function AssistantWorkspace() {
       }
 
       confirmedEventRef.current = pendingEvent;
-      const recordedEventId = result.data.event.id;
+      const savedEvent = result.data.event;
+      const recordedEventId = savedEvent.id;
       const recordedItem = extractEventItemName(pendingEvent.request);
+      recentEventRef.current = buildRecentEventContext(savedEvent);
+      setKnownStock((prev) =>
+        applyLocalStockDelta(
+          prev,
+          pendingEvent.request.event_type,
+          savedEvent.data,
+          1,
+        ),
+      );
+      void refreshInventorySnapshot();
+
       let addedRecentItem: string | null = null;
       if (recordedItem) {
         const alreadyRecent = recentItemsRef.current.some(
@@ -1052,13 +1267,15 @@ export function AssistantWorkspace() {
         }
       }
 
+      const display = buildSavedCardDisplay(savedEvent, result.data.message, t);
+
       if (pendingEvent.card === "note") {
         pushFeed({
           id: nextId("event"),
           kind: "assistant-note",
           badge: t(RECORDED_EVENT_BADGE_KEY),
           tone: "answer",
-          text: result.data.message,
+          text: display.noteText,
           timestamp: t("common.justNow"),
           eventId: recordedEventId,
           recordedItem,
@@ -1066,12 +1283,19 @@ export function AssistantWorkspace() {
           undoState: INITIAL_UNDO_STATE,
         });
       } else {
+        const paymentNote =
+          pendingEvent.card === "debt_payment"
+            ? extractDebtPaymentNote(savedEvent.data)
+            : null;
         pushFeed({
           id: nextId("event"),
           kind: "assistant-sale-expense",
           type: pendingEvent.card,
-          headline: pendingEvent.headline,
-          subtitle: result.data.message,
+          headline: display.headline || pendingEvent.headline,
+          creditSummary: display.creditSummary,
+          subtitle: paymentNote
+            ? t("records.details.note", { value: paymentNote })
+            : result.data.message,
           timestamp: t("common.justNow"),
           eventId: recordedEventId,
           recordedItem,
@@ -1081,16 +1305,19 @@ export function AssistantWorkspace() {
       }
 
       setPendingEvent(null);
+      setOversellConflict(null);
       setIsManualModalOpen(false);
       setManualItem("");
       setManualQuantity("");
       setManualAmount("");
+      setManualPaidAmount("");
       setManualCustomer("");
       setManualSupplier("");
       setManualDescription("");
       setManualCategory("");
       setManualReason("");
       setManualDirection("owed_to_business");
+      setManualNote("");
       setManualDate("");
     } catch {
       setFormError(
@@ -1108,6 +1335,164 @@ export function AssistantWorkspace() {
     setIsManualModalOpen(false);
     setPendingEvent(null);
     setFormError(null);
+    setOversellConflict(null);
+  }
+
+  async function handleConfirmUpdate(
+    feedItemId: string,
+    options?: { allowOversell?: boolean },
+  ) {
+    if (busyRef.current) return;
+    const target = feedItemsRef.current.find(
+      (entry): entry is Extract<FeedItem, { kind: "assistant-update-confirm" }> =>
+        entry.id === feedItemId && entry.kind === "assistant-update-confirm",
+    );
+    if (!target || target.status !== "pending") return;
+
+    busyRef.current = true;
+    setFeedItems((prev) =>
+      prev.map((entry) =>
+        entry.id === feedItemId && entry.kind === "assistant-update-confirm"
+          ? { ...entry, status: "saving", error: null, oversellConflict: null }
+          : entry,
+      ),
+    );
+
+    try {
+      const result = await updateEvent(
+        target.eventId,
+        target.data,
+        undefined,
+        options?.allowOversell ? { allowOversell: true } : undefined,
+      );
+
+      if (!result.ok) {
+        if (isInsufficientStockFailure(result)) {
+          setFeedItems((prev) =>
+            prev.map((entry) =>
+              entry.id === feedItemId && entry.kind === "assistant-update-confirm"
+                ? {
+                    ...entry,
+                    status: "pending",
+                    error: null,
+                    oversellConflict: result.details,
+                  }
+                : entry,
+            ),
+          );
+          return;
+        }
+
+        if (result.status === 404 || result.code === "NOT_FOUND") {
+          recentEventRef.current = clearRecentEventIfMatches(
+            recentEventRef.current,
+            target.eventId,
+          );
+          setFeedItems((prev) =>
+            prev.map((entry) =>
+              entry.id === feedItemId && entry.kind === "assistant-update-confirm"
+                ? {
+                    ...entry,
+                    status: "cancelled",
+                    error: t("correction.recordMissing"),
+                    oversellConflict: null,
+                  }
+                : entry,
+            ),
+          );
+          return;
+        }
+
+        setFeedItems((prev) =>
+          prev.map((entry) =>
+            entry.id === feedItemId && entry.kind === "assistant-update-confirm"
+              ? {
+                  ...entry,
+                  status: "pending",
+                  error: result.message,
+                  oversellConflict: null,
+                }
+              : entry,
+          ),
+        );
+        return;
+      }
+
+      const updatedEvent = result.data.event;
+      recentEventRef.current = buildRecentEventContext(updatedEvent);
+      const display = buildSavedCardDisplay(updatedEvent, result.data.message, t);
+      const paymentNote =
+        updatedEvent.event_type === "debt_payment"
+          ? extractDebtPaymentNote(updatedEvent.data)
+          : null;
+
+      setFeedItems((prev) =>
+        prev.map((entry) => {
+          if (entry.id === feedItemId && entry.kind === "assistant-update-confirm") {
+            return {
+              ...entry,
+              status: "confirmed",
+              error: null,
+              oversellConflict: null,
+            };
+          }
+          if (
+            entry.kind === "assistant-sale-expense" &&
+            entry.eventId === updatedEvent.id
+          ) {
+            return {
+              ...entry,
+              headline: display.headline,
+              creditSummary: display.creditSummary,
+              subtitle: paymentNote
+                ? t("records.details.note", { value: paymentNote })
+                : result.data.message,
+              recordedItem: display.recordedItem,
+            };
+          }
+          if (
+            entry.kind === "assistant-note" &&
+            entry.eventId === updatedEvent.id
+          ) {
+            return {
+              ...entry,
+              text: display.noteText,
+              recordedItem: display.recordedItem,
+            };
+          }
+          return entry;
+        }),
+      );
+
+      void refreshInventorySnapshot();
+    } catch {
+      setFeedItems((prev) =>
+        prev.map((entry) =>
+          entry.id === feedItemId && entry.kind === "assistant-update-confirm"
+            ? {
+                ...entry,
+                status: "pending",
+                error: t("validation.connectError"),
+                oversellConflict: null,
+              }
+            : entry,
+        ),
+      );
+    } finally {
+      busyRef.current = false;
+    }
+  }
+
+  function handleCancelUpdate(feedItemId: string) {
+    setFeedItems((prev) =>
+      prev.map((entry) =>
+        entry.id === feedItemId &&
+        entry.kind === "assistant-update-confirm" &&
+        entry.status === "pending"
+          ? { ...entry, status: "cancelled", error: null, oversellConflict: null }
+          : entry,
+      ),
+    );
   }
 
   async function handleUndoRecordedEvent(
@@ -1132,22 +1517,30 @@ export function AssistantWorkspace() {
       );
     });
 
-    if (outcome.executed && outcome.state.status === "undone" && addedRecentItem) {
-      const targetKey = addedRecentItem.trim().toLowerCase();
-      const stillActiveInFeed = feedItemsRef.current.some(
-        (entry) =>
-          entry.id !== feedItemId &&
-          (entry.kind === "assistant-sale-expense" ||
-            entry.kind === "assistant-note") &&
-          Boolean(entry.eventId) &&
-          entry.undoState?.status !== "undone" &&
-          entry.recordedItem?.trim().toLowerCase() === targetKey,
+    if (outcome.executed && outcome.state.status === "undone") {
+      recentEventRef.current = clearRecentEventIfMatches(
+        recentEventRef.current,
+        eventId,
       );
-      if (!stillActiveInFeed) {
-        recentItemsRef.current = removeRecentItem(
-          recentItemsRef.current,
-          addedRecentItem,
+      void refreshInventorySnapshot();
+
+      if (addedRecentItem) {
+        const targetKey = addedRecentItem.trim().toLowerCase();
+        const stillActiveInFeed = feedItemsRef.current.some(
+          (entry) =>
+            entry.id !== feedItemId &&
+            (entry.kind === "assistant-sale-expense" ||
+              entry.kind === "assistant-note") &&
+            Boolean(entry.eventId) &&
+            entry.undoState?.status !== "undone" &&
+            entry.recordedItem?.trim().toLowerCase() === targetKey,
         );
+        if (!stillActiveInFeed) {
+          recentItemsRef.current = removeRecentItem(
+            recentItemsRef.current,
+            addedRecentItem,
+          );
+        }
       }
     }
   }
@@ -1339,6 +1732,7 @@ export function AssistantWorkspace() {
                     type={item.type}
                     headline={item.headline}
                     subtitle={item.subtitle}
+                    creditSummary={item.creditSummary}
                     timestamp={item.timestamp}
                     undoStatus={item.undoState?.status}
                     undoError={item.undoState?.error}
@@ -1501,6 +1895,46 @@ export function AssistantWorkspace() {
                     }
                     disabled={busy || !isActiveClarification}
                     timestamp={item.timestamp}
+                  />
+                </div>
+              );
+            }
+
+            if (item.kind === "assistant-update-confirm") {
+              const changesSummary = formatUpdateChangesSummary(
+                item.changes,
+                item.data,
+                t,
+              );
+              const stockWarning =
+                item.status === "pending" && !item.oversellConflict
+                  ? checkSaleOversellWarning({
+                      eventType: item.eventType,
+                      data: item.data,
+                      knownStock,
+                      previousQuantityForSameItem:
+                        item.previousQuantityForSameItem,
+                    })
+                  : null;
+
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-col gap-2 max-w-[95%] sm:max-w-[85%] animate-enter-up"
+                >
+                  <UpdateConfirmationCard
+                    changesSummary={changesSummary}
+                    message={item.message}
+                    status={item.status}
+                    stockWarning={stockWarning}
+                    oversellConflict={item.oversellConflict}
+                    error={item.error}
+                    timestamp={item.timestamp}
+                    onConfirm={() => void handleConfirmUpdate(item.id)}
+                    onRecordAnyway={() =>
+                      void handleConfirmUpdate(item.id, { allowOversell: true })
+                    }
+                    onCancel={() => handleCancelUpdate(item.id)}
                   />
                 </div>
               );
@@ -1687,6 +2121,30 @@ export function AssistantWorkspace() {
                 <div className="rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5 text-foreground">
                   {pendingEvent.summary}
 
+                  {(() => {
+                    const creditLine =
+                      pendingEvent.request.event_type === "sale"
+                        ? formatSalePaymentSummary(pendingEvent.request.data, t)
+                        : null;
+                    return creditLine ? (
+                      <p className="mt-1.5 text-xs font-medium text-warning">
+                        {creditLine}
+                      </p>
+                    ) : null;
+                  })()}
+
+                  {(() => {
+                    const paymentNote =
+                      pendingEvent.request.event_type === "debt_payment"
+                        ? extractDebtPaymentNote(pendingEvent.request.data)
+                        : null;
+                    return paymentNote ? (
+                      <p className="mt-1 text-xs text-muted">
+                        {t("records.details.note", { value: paymentNote })}
+                      </p>
+                    ) : null;
+                  })()}
+
                   {!pendingEvent.isQuestion ? (
                     <p className="mt-2 text-sm text-muted">
                       {t("manualModal.recordPrompt")}
@@ -1703,6 +2161,27 @@ export function AssistantWorkspace() {
                   })()}
                 </div>
 
+                {(() => {
+                  const stockWarning = !oversellConflict
+                    ? checkSaleOversellWarning({
+                        eventType: pendingEvent.request.event_type,
+                        data: pendingEvent.request.data,
+                        knownStock,
+                      })
+                    : null;
+                  return stockWarning ? (
+                    <div
+                      className="rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs sm:text-sm text-foreground space-y-0.5"
+                      role="status"
+                    >
+                      <div className="font-semibold text-warning uppercase tracking-wider text-[10px]">
+                        {t("stockGuard.warningBadge")}
+                      </div>
+                      <p>{formatInsufficientStockMessage(stockWarning, t)}</p>
+                    </div>
+                  ) : null;
+                })()}
+
                 {manualSubmitting ? (
                   <div
                     className="flex items-center gap-2.5 rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5 text-sm text-muted"
@@ -1717,7 +2196,14 @@ export function AssistantWorkspace() {
                   </div>
                 ) : null}
 
-                {formError ? (
+                {oversellConflict ? (
+                  <p
+                    className="rounded-xl border border-warning/50 bg-warning/15 px-3.5 py-2.5 text-sm text-foreground"
+                    role="alert"
+                  >
+                    {formatInsufficientStockMessage(oversellConflict, t)}
+                  </p>
+                ) : formError ? (
                   <p
                     className="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-sm text-foreground"
                     role="alert"
@@ -1730,40 +2216,67 @@ export function AssistantWorkspace() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (pendingEvent.source === "text") {
+                      if (oversellConflict || pendingEvent.source === "text") {
                         closeManual();
                       } else {
                         setPendingEvent(null);
                         setFormError(null);
+                        setOversellConflict(null);
                       }
                     }}
                     disabled={manualSubmitting}
                     className="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-border px-5 py-2.5 min-h-[44px] text-xs font-medium text-muted hover:text-foreground transition-colors disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 cursor-pointer"
                   >
-                    {pendingEvent.source === "text" ? t("manualModal.cancel") : t("manualModal.edit")}
+                    {oversellConflict || pendingEvent.source === "text"
+                      ? t("manualModal.cancel")
+                      : t("manualModal.edit")}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => void confirmManualEvent()}
-                    disabled={manualSubmitting}
-                    aria-busy={manualSubmitting}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-accent hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 cursor-pointer shadow-sm"
-                  >
-                    {manualSubmitting ? (
-                      <>
-                        <span
-                          className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
-                          aria-hidden="true"
-                        />
-                        <span>{t("manualModal.recordingInProgress")}</span>
-                      </>
-                    ) : formError ? (
-                      t("manualModal.retryRecord")
-                    ) : (
-                      t("manualModal.confirmRecord")
-                    )}
-                  </button>
+                  {oversellConflict ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void confirmManualEvent({ allowOversell: true })
+                      }
+                      disabled={manualSubmitting}
+                      aria-busy={manualSubmitting}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-warning hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 cursor-pointer shadow-sm"
+                    >
+                      {manualSubmitting ? (
+                        <>
+                          <span
+                            className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                            aria-hidden="true"
+                          />
+                          <span>{t("manualModal.recordingInProgress")}</span>
+                        </>
+                      ) : (
+                        t("stockGuard.recordAnyway")
+                      )}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void confirmManualEvent()}
+                      disabled={manualSubmitting}
+                      aria-busy={manualSubmitting}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-accent hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 cursor-pointer shadow-sm"
+                    >
+                      {manualSubmitting ? (
+                        <>
+                          <span
+                            className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                            aria-hidden="true"
+                          />
+                          <span>{t("manualModal.recordingInProgress")}</span>
+                        </>
+                      ) : formError ? (
+                        t("manualModal.retryRecord")
+                      ) : (
+                        t("manualModal.confirmRecord")
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (
@@ -1796,6 +2309,9 @@ export function AssistantWorkspace() {
                     </option>
                     <option value="customer_debt">
                       {t("manualModal.types.customer_debt")}
+                    </option>
+                    <option value="debt_payment">
+                      {t("manualModal.types.debt_payment")}
                     </option>
                   </select>
                 </div>
@@ -1913,16 +2429,63 @@ export function AssistantWorkspace() {
                   </div>
                 ) : null}
 
+                {manualEventType === "sale" ? (
+                  <div>
+                    <label
+                      className="block text-xs text-muted mb-1.5"
+                      htmlFor="manual-paid-amount"
+                    >
+                      {t("manualModal.paidAmount")}
+                    </label>
+
+                    <input
+                      id="manual-paid-amount"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={manualPaidAmount}
+                      onChange={(e) => setManualPaidAmount(e.target.value)}
+                      placeholder={t("manualModal.paidAmountPlaceholder")}
+                      className={INPUT_CLASS}
+                    />
+                    {(() => {
+                      const breakdown = extractSalePaymentBreakdown({
+                        amount: manualAmount,
+                        paid_amount: manualPaidAmount,
+                        currency: "ETB",
+                      });
+                      return breakdown && breakdown.isCredit ? (
+                        <p className="mt-1 text-xs text-warning">
+                          {t("manualModal.paidAmountHint", {
+                            owed: formatAmount(breakdown.owedAmount, "ETB"),
+                          })}
+                        </p>
+                      ) : null;
+                    })()}
+                  </div>
+                ) : null}
+
                 {manualEventType === "sale" ||
-                manualEventType === "customer_debt" ? (
+                manualEventType === "customer_debt" ||
+                manualEventType === "debt_payment" ? (
                   <div>
                     <label
                       className="block text-xs text-muted mb-1.5"
                       htmlFor="manual-customer"
                     >
-                      {manualEventType === "sale"
-                        ? t("manualModal.customerOptional")
-                        : t("manualModal.customer")}
+                      {(() => {
+                        if (manualEventType !== "sale") {
+                          return t("manualModal.customer");
+                        }
+                        const breakdown = extractSalePaymentBreakdown({
+                          amount: manualAmount,
+                          paid_amount: manualPaidAmount,
+                          currency: "ETB",
+                        });
+                        return breakdown && breakdown.isCredit
+                          ? t("manualModal.customerRequiredForCredit")
+                          : t("manualModal.customerOptional");
+                      })()}
                     </label>
 
                     <input
@@ -1933,6 +2496,26 @@ export function AssistantWorkspace() {
                         setManualCustomer(e.target.value)
                       }
                       placeholder={t("manualModal.customerPlaceholder")}
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                ) : null}
+
+                {manualEventType === "debt_payment" ? (
+                  <div>
+                    <label
+                      className="block text-xs text-muted mb-1.5"
+                      htmlFor="manual-note"
+                    >
+                      {t("manualModal.noteOptional")}
+                    </label>
+
+                    <input
+                      id="manual-note"
+                      type="text"
+                      value={manualNote}
+                      onChange={(e) => setManualNote(e.target.value)}
+                      placeholder={t("manualModal.notePlaceholder")}
                       className={INPUT_CLASS}
                     />
                   </div>

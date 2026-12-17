@@ -1,8 +1,19 @@
 "use client";
 
 import React, { useEffect, useState, type FormEvent } from "react";
-import { updateEvent } from "@/lib/api/client";
-import type { EventRecord, EventType } from "@/lib/api/types";
+import { isInsufficientStockFailure, updateEvent } from "@/lib/api/client";
+import type {
+  EventRecord,
+  EventType,
+  InsufficientStockDetails,
+  LowStockItem,
+} from "@/lib/api/types";
+import {
+  checkSaleOversellWarning,
+  formatInsufficientStockMessage,
+} from "@/lib/assistant/stock-guard";
+import { formatAmount } from "@/lib/format";
+import { extractSalePaymentBreakdown } from "@/lib/records/credit";
 import {
   createEditFormValues,
   isEventType,
@@ -17,6 +28,7 @@ const INPUT_CLASS =
 export interface RecordEditModalProps {
   record: EventRecord | null;
   previewMode?: boolean;
+  knownStock?: readonly LowStockItem[];
   onClose: () => void;
   onSaved: (updated: EventRecord, message?: string) => void;
 }
@@ -24,6 +36,7 @@ export interface RecordEditModalProps {
 export function RecordEditModal({
   record,
   previewMode = false,
+  knownStock = [],
   onClose,
   onSaved,
 }: RecordEditModalProps) {
@@ -35,6 +48,8 @@ export function RecordEditModal({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [oversellConflict, setOversellConflict] =
+    useState<InsufficientStockDetails | null>(null);
 
   useEffect(() => {
     if (!record) return;
@@ -62,10 +77,40 @@ export function RecordEditModal({
     if (error) {
       setError(null);
     }
+    if (oversellConflict) {
+      setOversellConflict(null);
+    }
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const saleBreakdown =
+    eventType === "sale"
+      ? extractSalePaymentBreakdown({
+          amount: values.amount,
+          paid_amount: values.paid_amount,
+          currency: values.currency || "ETB",
+        })
+      : null;
+
+  const sameItemPriorQty =
+    eventType === "sale" &&
+    typeof record.data?.item === "string" &&
+    record.data.item.trim().toLowerCase() === values.item.trim().toLowerCase() &&
+    typeof record.data?.quantity === "number" &&
+    Number.isFinite(record.data.quantity)
+      ? record.data.quantity
+      : undefined;
+
+  const stockWarning =
+    !oversellConflict && eventType === "sale"
+      ? checkSaleOversellWarning({
+          eventType,
+          data: { item: values.item, quantity: values.quantity },
+          knownStock,
+          previousQuantityForSameItem: sameItemPriorQty,
+        })
+      : null;
+
+  const submitEdit = async (options?: { allowOversell?: boolean }) => {
     if (submitting) return;
 
     const built = validateAndBuildEventData(
@@ -80,6 +125,7 @@ export function RecordEditModal({
           ? translated
           : built.error.fallbackMessage,
       );
+      setOversellConflict(null);
       return;
     }
 
@@ -97,10 +143,20 @@ export function RecordEditModal({
 
     setSubmitting(true);
     setError(null);
+    setOversellConflict(null);
 
     try {
-      const result = await updateEvent(record.id, built.data);
+      const result = await updateEvent(
+        record.id,
+        built.data,
+        undefined,
+        options?.allowOversell ? { allowOversell: true } : undefined,
+      );
       if (!result.ok) {
+        if (isInsufficientStockFailure(result)) {
+          setOversellConflict(result.details);
+          return;
+        }
         setError(result.message);
         return;
       }
@@ -110,6 +166,11 @@ export function RecordEditModal({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await submitEdit();
   };
 
   return (
@@ -293,14 +354,50 @@ export function RecordEditModal({
             </div>
           ) : null}
 
-          {eventType === "sale" || eventType === "customer_debt" ? (
+          {eventType === "sale" ? (
+            <div>
+              <label
+                className="block text-xs text-muted mb-1.5"
+                htmlFor="edit-paid-amount"
+              >
+                {t("records.editModal.paidAmount")}
+              </label>
+              <input
+                id="edit-paid-amount"
+                type="number"
+                step="any"
+                min="0"
+                value={values.paid_amount}
+                onChange={(e) => updateField("paid_amount", e.target.value)}
+                placeholder={t("records.editModal.paidAmountPlaceholder")}
+                disabled={submitting}
+                className={INPUT_CLASS}
+              />
+              {saleBreakdown && saleBreakdown.isCredit ? (
+                <p className="mt-1 text-xs text-warning">
+                  {t("manualModal.paidAmountHint", {
+                    owed: formatAmount(
+                      saleBreakdown.owedAmount,
+                      saleBreakdown.currency,
+                    ),
+                  })}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {eventType === "sale" ||
+          eventType === "customer_debt" ||
+          eventType === "debt_payment" ? (
             <div>
               <label
                 className="block text-xs text-muted mb-1.5"
                 htmlFor="edit-customer"
               >
                 {eventType === "sale"
-                  ? t("manualModal.customerOptional")
+                  ? saleBreakdown && saleBreakdown.isCredit
+                    ? t("manualModal.customerRequiredForCredit")
+                    : t("manualModal.customerOptional")
                   : t("manualModal.customer")}
               </label>
               <input
@@ -309,6 +406,26 @@ export function RecordEditModal({
                 value={values.customer}
                 onChange={(e) => updateField("customer", e.target.value)}
                 placeholder={t("manualModal.customerPlaceholder")}
+                disabled={submitting}
+                className={INPUT_CLASS}
+              />
+            </div>
+          ) : null}
+
+          {eventType === "debt_payment" ? (
+            <div>
+              <label
+                className="block text-xs text-muted mb-1.5"
+                htmlFor="edit-note"
+              >
+                {t("records.editModal.note")}
+              </label>
+              <input
+                id="edit-note"
+                type="text"
+                value={values.note}
+                onChange={(e) => updateField("note", e.target.value)}
+                placeholder={t("records.editModal.notePlaceholder")}
                 disabled={submitting}
                 className={INPUT_CLASS}
               />
@@ -396,7 +513,26 @@ export function RecordEditModal({
             />
           </div>
 
-          {error ? (
+          {stockWarning ? (
+            <div
+              className="rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs sm:text-sm text-foreground space-y-0.5"
+              role="status"
+            >
+              <div className="font-semibold text-warning uppercase tracking-wider text-[10px]">
+                {t("stockGuard.warningBadge")}
+              </div>
+              <p>{formatInsufficientStockMessage(stockWarning, t)}</p>
+            </div>
+          ) : null}
+
+          {oversellConflict ? (
+            <p
+              className="rounded-xl border border-warning/50 bg-warning/15 px-3.5 py-2.5 text-sm text-foreground"
+              role="alert"
+            >
+              {formatInsufficientStockMessage(oversellConflict, t)}
+            </p>
+          ) : error ? (
             <p
               className="rounded-xl border border-error/40 bg-error/10 px-3.5 py-2.5 text-sm text-foreground"
               role="alert"
@@ -415,24 +551,46 @@ export function RecordEditModal({
               {t("records.editModal.cancel")}
             </button>
 
-            <button
-              type="submit"
-              disabled={submitting}
-              aria-busy={submitting}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-accent hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors active:scale-95 cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
-            >
-              {submitting ? (
-                <>
-                  <span
-                    className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
-                    aria-hidden="true"
-                  />
-                  <span>{t("records.editModal.saving")}</span>
-                </>
-              ) : (
-                t("records.editModal.save")
-              )}
-            </button>
+            {oversellConflict ? (
+              <button
+                type="button"
+                onClick={() => void submitEdit({ allowOversell: true })}
+                disabled={submitting}
+                aria-busy={submitting}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-warning hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors active:scale-95 cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {submitting ? (
+                  <>
+                    <span
+                      className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                      aria-hidden="true"
+                    />
+                    <span>{t("records.editModal.saving")}</span>
+                  </>
+                ) : (
+                  t("stockGuard.recordAnyway")
+                )}
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={submitting}
+                aria-busy={submitting}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-accent hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors active:scale-95 cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {submitting ? (
+                  <>
+                    <span
+                      className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                      aria-hidden="true"
+                    />
+                    <span>{t("records.editModal.saving")}</span>
+                  </>
+                ) : (
+                  t("records.editModal.save")
+                )}
+              </button>
+            )}
           </div>
         </form>
       </div>
