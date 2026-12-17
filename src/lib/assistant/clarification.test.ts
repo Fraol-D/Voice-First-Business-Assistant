@@ -1296,7 +1296,7 @@ test("buildInterpretationContext and prepareInterpretationRequest send known_ite
   recentItems = recordRecentItem(recentItems, confirmedItem!);
   knownItems = mergeKnownItems(knownItems, [confirmedItem!]);
 
-  // Fresh message with no pending clarification still sends known_items and recent_items
+  // Fresh message with no pending clarification prunes unrelated known_items while still sending known_items_total and recent_items
   const fresh = prepareInterpretationRequest(
     null,
     "I sold 5 pair each 6,000 birr",
@@ -1305,7 +1305,7 @@ test("buildInterpretationContext and prepareInterpretationRequest send known_ite
   assert.equal(fresh.continues, null);
   assert.equal(fresh.text, "I sold 5 pair each 6,000 birr");
   assert.deepEqual(fresh.context, {
-    known_items: ["Socks", "Shoes"],
+    known_items_total: 2,
     recent_items: ["Shoes"],
   });
 
@@ -1318,6 +1318,7 @@ test("buildInterpretationContext and prepareInterpretationRequest send known_ite
     }),
     {
       known_items: ["Shoes", "SOCKS"],
+      known_items_total: 2,
       recent_items: ["shoes"],
     },
   );
@@ -1365,6 +1366,7 @@ test("clarification flow handles item disambiguation options like Shoes or Socks
       question: "Which item did you sell: Shoes or Socks?",
     },
     known_items: ["Shoes", "Socks"],
+    known_items_total: 2,
     recent_items: ["Shoes"],
   });
   assert.match(chosen.text, /User clarification answer: Shoes/);

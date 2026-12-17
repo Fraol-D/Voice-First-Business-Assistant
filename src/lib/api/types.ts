@@ -33,10 +33,11 @@ export type InterpretContext = {
   original_text?: string;
   previous_result?: InterpretPreviousResult;
   known_items?: string[];
+  known_items_total?: number;
   recent_items?: string[];
 };
 
-export type ClarificationReplyKind = "info";
+export type ClarificationReplyKind = "info" | "busy";
 
 export type InterpretationResult =
   | {
@@ -54,6 +55,7 @@ export type InterpretationResult =
       missing_fields: string[];
       options?: string[];
       reply_kind?: ClarificationReplyKind;
+      retry_after_seconds?: number;
     };
 
 export type EventRecord = {
@@ -130,7 +132,12 @@ export type HealthSuccess = {
   status: string;
 };
 
-export type ApiFailureKind = "config" | "network" | "error" | "clarification";
+export type ApiFailureKind =
+  | "config"
+  | "network"
+  | "error"
+  | "clarification"
+  | "busy";
 
 export type ApiFailure = {
   ok: false;
@@ -140,6 +147,7 @@ export type ApiFailure = {
   missing_fields?: string[];
   options?: string[];
   reply_kind?: ClarificationReplyKind;
+  retry_after_seconds?: number;
   status?: number;
 };
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { resolveBusyDisplayMessage } from "@/lib/assistant/busy";
 import { useTranslation } from "@/lib/i18n";
 import {
   MAX_RECORDING_SECONDS,
@@ -23,6 +24,7 @@ const TRANSCRIBE_ERROR_KEYS: Record<TranscribeErrorCode, string> = {
   empty_transcript: "voice.errors.didntCatch",
   invalid_audio: "voice.errors.invalidAudio",
   audio_too_large: "voice.errors.tooLarge",
+  provider_busy: "voice.errors.providerBusy",
   transcription_unavailable: "voice.errors.unavailable",
   timeout: "voice.errors.timeout",
   network: "voice.errors.network",
@@ -52,13 +54,21 @@ export function FallbackVoiceButton({
   notice = null,
 }: FallbackVoiceButtonProps) {
   const { t } = useTranslation();
-  const [errorState, setErrorState] = useState<{ key: string; id: number } | null>(null);
+  const [errorState, setErrorState] = useState<{
+    key: string;
+    customText?: string;
+    id: number;
+  } | null>(null);
   // Shown once when this mic replaces Voxide after a failure.
   const [showNotice, setShowNotice] = useState(Boolean(notice));
 
   const showError = useCallback(
-    (key: string) => {
-      setErrorState((prev) => ({ key, id: (prev?.id ?? 0) + 1 }));
+    (key: string, customText?: string) => {
+      setErrorState((prev) => ({
+        key,
+        customText,
+        id: (prev?.id ?? 0) + 1,
+      }));
       onError?.();
     },
     [onError],
@@ -85,7 +95,10 @@ export function FallbackVoiceButton({
 
   const handleTranscribeError = useCallback(
     (failure: TranscribeFailure) => {
-      showError(TRANSCRIBE_ERROR_KEYS[failure.error] ?? "voice.errors.failed");
+      const key = TRANSCRIBE_ERROR_KEYS[failure.error] ?? "voice.errors.failed";
+      const customText =
+        failure.error === "provider_busy" ? failure.message : undefined;
+      showError(key, customText);
     },
     [showError],
   );
@@ -170,7 +183,9 @@ export function FallbackVoiceButton({
   } else if (transcribing) {
     statusText = t("voice.transcribing");
   } else if (errorKey) {
-    statusText = t(errorKey);
+    statusText = errorState?.customText
+      ? resolveBusyDisplayMessage(errorState.customText, t(errorKey))
+      : t(errorKey);
     statusTone = "error";
   } else if (state === "error") {
     statusText = t("voice.errors.failed");

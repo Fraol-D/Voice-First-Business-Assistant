@@ -145,7 +145,11 @@
     "recorded": "Recorded",
     "answer": "Answer",
     "cancelled": "Cancelled",
-    "cancelledMessage": "Cancelled."
+    "cancelledMessage": "Cancelled.",
+    "busy": "Busy",
+    "busyMessage": "Meri is busy right now. Please try again in a minute.",
+    "tryAgain": "Try again",
+    "tryAgainIn": "Try again in {seconds}s"
   },
   "cards": {
     "saleRecorded": "Sale Recorded",
@@ -279,6 +283,7 @@
       "recordingFailed": "Recording failed. Please try again or type your message.",
       "invalidAudio": "That recording couldn't be processed. Please try again or type your message.",
       "tooLarge": "That recording was too long. Keep it under 30 seconds, or type your message.",
+      "providerBusy": "Meri is busy right now. Please try again in a minute.",
       "unavailable": "Voice transcription is temporarily unavailable. Please type your message instead.",
       "timeout": "Transcription took too long. Please try again or type your message.",
       "network": "Couldn't reach the transcription service. Check your connection or type your message.",

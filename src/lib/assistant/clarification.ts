@@ -6,12 +6,14 @@ import type {
   InterpretationEventData,
   InterpretationResult,
 } from "@/lib/api/types";
+import { selectRelevantKnownItems } from "@/lib/assistant/item-context";
 
 export const MAX_KNOWN_ITEMS = 200;
 export const MAX_RECENT_ITEMS = 20;
 
 export type InterpretItemHints = {
   knownItems?: readonly string[];
+  knownItemsTotal?: number;
   recentItems?: readonly string[];
 };
 
@@ -55,6 +57,11 @@ export type AssistantTurnResolution =
   | {
       action: "info";
       text: string;
+    }
+  | {
+      action: "busy";
+      text: string;
+      retryAfterSeconds?: number;
     }
   | {
       action: "await_confirmation";
@@ -272,6 +279,17 @@ const INFORMATIONAL_INTENT_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
+ * Identifies rate-limited / provider-busy replies returned on the clarification
+ * wire shape with `reply_kind: "busy"`. These must never create a pending
+ * clarification state.
+ */
+export function isBusyReply(reply: {
+  reply_kind?: string | null;
+}): boolean {
+  return reply.reply_kind === "busy";
+}
+
+/**
  * Identifies informational engine replies returned on the clarification wire
  * shape: either explicitly tagged with `reply_kind: "info"`, or matching the
  * known informational messages with `missing_fields: ["intent"]` when talking
@@ -283,6 +301,9 @@ export function isInformationalReply(reply: {
   missingFields?: readonly string[];
   reply_kind?: string | null;
 }): boolean {
+  if (reply.reply_kind === "busy") {
+    return false;
+  }
   if (reply.reply_kind === "info") {
     return true;
   }
@@ -574,25 +595,101 @@ export function extractDashboardInventoryItems(
   );
 }
 
+export function extractDashboardInventoryTotal(
+  dashboard: DashboardResponse | null | undefined,
+): number | undefined {
+  const inventory = dashboard?.inventory;
+  if (!inventory) return undefined;
+  const items = extractDashboardInventoryItems(dashboard);
+  if (
+    typeof inventory.total_items === "number" &&
+    Number.isFinite(inventory.total_items) &&
+    inventory.total_items >= 0
+  ) {
+    return Math.max(Math.trunc(inventory.total_items), items.length);
+  }
+  return items.length;
+}
+
+function pendingItemOptions(
+  pending: PendingClarification | null,
+  allKnownItems: readonly string[],
+): string[] {
+  if (!pending || !Array.isArray(pending.options) || pending.options.length === 0) {
+    return [];
+  }
+  const asksItem = pending.missingFields.some(
+    (field) => field.trim().toLowerCase() === "item",
+  );
+  if (asksItem) {
+    return pending.options;
+  }
+  const knownKeys = new Set(allKnownItems.map((item) => item.toLowerCase()));
+  return pending.options.filter((option) =>
+    knownKeys.has(option.trim().toLowerCase()),
+  );
+}
+
 export function buildInterpretationContext(
   pending: PendingClarification,
   hints?: InterpretItemHints,
+  messageText?: string,
 ): InterpretContext;
 export function buildInterpretationContext(
   pending: PendingClarification | null,
   hints?: InterpretItemHints,
+  messageText?: string,
 ): InterpretContext | null;
 export function buildInterpretationContext(
   pending: PendingClarification | null,
   hints?: InterpretItemHints,
+  messageText?: string,
 ): InterpretContext | null {
   const recentItems = dedupeItemNames(hints?.recentItems, MAX_RECENT_ITEMS);
-  const knownItems = dedupeItemNames(
+  const allKnownItems = dedupeItemNames(
     [...(hints?.knownItems ?? []), ...recentItems],
     MAX_KNOWN_ITEMS,
   );
 
-  if (!pending && knownItems.length === 0 && recentItems.length === 0) {
+  let knownItems: string[];
+  let knownItemsTotal: number | undefined;
+
+  if (messageText !== undefined) {
+    const extraTexts = pending
+      ? [pending.originalText, ...pending.priorAnswers]
+      : undefined;
+    const pinnedItems = pendingItemOptions(pending, allKnownItems);
+    const pruned = selectRelevantKnownItems({
+      knownItems: allKnownItems,
+      messageText,
+      extraTexts,
+      pinnedItems,
+      knownItemsTotal: hints?.knownItemsTotal,
+    });
+    knownItems = pruned.knownItems;
+    knownItemsTotal = pruned.knownItemsTotal;
+  } else {
+    knownItems = allKnownItems;
+    const explicitTotal =
+      typeof hints?.knownItemsTotal === "number" &&
+      Number.isFinite(hints.knownItemsTotal) &&
+      hints.knownItemsTotal >= 0
+        ? Math.trunc(hints.knownItemsTotal)
+        : undefined;
+    knownItemsTotal =
+      explicitTotal !== undefined
+        ? Math.max(explicitTotal, allKnownItems.length)
+        : allKnownItems.length > 0
+          ? allKnownItems.length
+          : undefined;
+  }
+
+  if (
+    !pending &&
+    knownItems.length === 0 &&
+    recentItems.length === 0 &&
+    knownItemsTotal === undefined
+  ) {
     return null;
   }
 
@@ -607,6 +704,9 @@ export function buildInterpretationContext(
   }
   if (knownItems.length > 0) {
     context.known_items = knownItems;
+  }
+  if (knownItemsTotal !== undefined) {
+    context.known_items_total = knownItemsTotal;
   }
   if (recentItems.length > 0) {
     context.recent_items = recentItems;
@@ -636,7 +736,7 @@ export function prepareInterpretationRequest(
       continues: null,
       abandonedPending: pending !== null,
       cancelledPending: false,
-      context: buildInterpretationContext(null, hints),
+      context: buildInterpretationContext(null, hints, trimmed),
     };
   }
 
@@ -645,7 +745,7 @@ export function prepareInterpretationRequest(
     continues: pending,
     abandonedPending: false,
     cancelledPending: false,
-    context: buildInterpretationContext(pending, hints),
+    context: buildInterpretationContext(pending, hints, trimmed),
   };
 }
 
@@ -759,6 +859,16 @@ export function resolveAssistantTurn(args: {
   interpretation: InterpretationResult;
 }): AssistantTurnResolution {
   if (args.interpretation.type === "clarification") {
+    if (isBusyReply(args.interpretation)) {
+      return {
+        action: "busy",
+        text: args.interpretation.question,
+        ...(args.interpretation.retry_after_seconds !== undefined
+          ? { retryAfterSeconds: args.interpretation.retry_after_seconds }
+          : {}),
+      };
+    }
+
     if (isInformationalReply(args.interpretation)) {
       return {
         action: "info",

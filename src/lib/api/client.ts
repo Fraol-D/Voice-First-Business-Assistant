@@ -22,6 +22,10 @@ import type {
   UpdateEventSuccess,
 } from "@/lib/api/types";
 import { buildEventsQueryString } from "@/lib/records/query";
+import {
+  DEFAULT_BUSY_MESSAGE,
+  parseRetryAfterSeconds,
+} from "@/lib/assistant/busy";
 
 /**
  * Retrieves the current Supabase session JWT in the browser and formats
@@ -127,6 +131,13 @@ function sanitizeInterpretContext(
   if (known.length > 0) {
     out.known_items = known;
   }
+  if (
+    typeof context.known_items_total === "number" &&
+    Number.isFinite(context.known_items_total) &&
+    context.known_items_total >= 0
+  ) {
+    out.known_items_total = Math.trunc(context.known_items_total);
+  }
   const recent = dedupeStrings(context.recent_items, MAX_RECENT_ITEMS);
   if (recent.length > 0) {
     out.recent_items = recent;
@@ -138,8 +149,6 @@ const CONFIG_MESSAGE =
   "Backend URL is not configured. Set NEXT_PUBLIC_API_URL and restart the app.";
 const AI_CONFIG_MESSAGE =
   "AI engine URL is not configured. Set NEXT_PUBLIC_AI_ENGINE_URL and restart the app.";
-const AI_CONNECTIVITY_MESSAGE =
-  "Unable to connect to the AI engine. Please try again.";
 
 const AUTH_REQUIRED_MESSAGE =
   "Authentication required. Please sign in to continue.";
@@ -149,18 +158,25 @@ type ErrorPayload = {
   success?: boolean;
   status?: string;
   message?: string;
+  question?: string;
   detail?: unknown;
   missing_fields?: unknown;
   options?: unknown;
   reply_kind?: unknown;
-  error?: {
-    code?: string;
-    message?: string;
-  };
+  retry_after_seconds?: unknown;
+  error?:
+    | string
+    | {
+        code?: string;
+        message?: string;
+      };
 };
 
 function parseReplyKind(value: unknown): ClarificationReplyKind | undefined {
-  return value === "info" ? "info" : undefined;
+  if (value === "info" || value === "busy") {
+    return value;
+  }
+  return undefined;
 }
 
 function asStringArray(value: unknown): string[] | undefined {
@@ -265,13 +281,24 @@ function isEventRecordObject(value: unknown): value is EventRecord {
 function failureFromPayload(
   payload: ErrorPayload | null,
   httpStatus: number,
-  options?: { notFoundMessage?: string },
+  options?: { notFoundMessage?: string; retryAfterHeader?: string | null },
 ): ApiFailure {
   const missing = asStringArray(payload?.missing_fields);
   const replyOptions = asStringArray(payload?.options);
   const replyKind = parseReplyKind(payload?.reply_kind);
+  const retryAfterSeconds = parseRetryAfterSeconds(
+    payload?.retry_after_seconds,
+    options?.retryAfterHeader,
+  );
+  const errorObj =
+    payload?.error && typeof payload.error === "object"
+      ? payload.error
+      : undefined;
+  const errorStr =
+    typeof payload?.error === "string" ? payload.error.trim() : undefined;
   const code =
-    payload?.error?.code ??
+    errorObj?.code ??
+    errorStr ??
     (httpStatus === 401
       ? "UNAUTHORIZED"
       : httpStatus === 404
@@ -286,7 +313,7 @@ function failureFromPayload(
       Boolean(missing?.length));
 
   const detailText = extractDetailText(payload?.detail);
-  const rawMessage = payload?.message || payload?.error?.message || detailText;
+  const rawMessage = payload?.message || errorObj?.message || detailText;
   const isGenericNotFound =
     httpStatus === 404 &&
     typeof rawMessage === "string" &&
@@ -311,6 +338,9 @@ function failureFromPayload(
     missing_fields: missing,
     ...(replyOptions ? { options: replyOptions } : {}),
     ...(replyKind ? { reply_kind: replyKind } : {}),
+    ...(retryAfterSeconds !== undefined
+      ? { retry_after_seconds: retryAfterSeconds }
+      : {}),
     status: httpStatus,
   };
 }
@@ -543,12 +573,51 @@ export async function interpretText(
       ),
     });
   } catch {
-    return { ok: false, kind: "network", message: AI_CONNECTIVITY_MESSAGE };
+    return {
+      ok: false,
+      kind: "busy",
+      code: "ENGINE_UNREACHABLE",
+      message: DEFAULT_BUSY_MESSAGE,
+    };
   }
 
   const body = await readJson(response);
+  const retryAfterHeader = response.headers.get("Retry-After");
+
   if (!response.ok) {
-    return failureFromPayload((body ?? {}) as ErrorPayload, response.status);
+    const errorPayload = (body ?? {}) as ErrorPayload;
+    const isProviderBusy =
+      response.status === 429 ||
+      response.status === 503 ||
+      errorPayload.error === "provider_busy" ||
+      errorPayload.reply_kind === "busy";
+    if (isProviderBusy) {
+      const retryAfterSeconds = parseRetryAfterSeconds(
+        errorPayload.retry_after_seconds,
+        retryAfterHeader,
+      );
+      const customBusyMessage =
+        (errorPayload.error === "provider_busy" &&
+          typeof errorPayload.message === "string" &&
+          errorPayload.message.trim()) ||
+        (errorPayload.reply_kind === "busy" &&
+          typeof errorPayload.question === "string" &&
+          errorPayload.question.trim()) ||
+        "";
+      return {
+        ok: false,
+        kind: "busy",
+        code: "PROVIDER_BUSY",
+        message: customBusyMessage || DEFAULT_BUSY_MESSAGE,
+        ...(retryAfterSeconds !== undefined
+          ? { retry_after_seconds: retryAfterSeconds }
+          : {}),
+        status: response.status,
+      };
+    }
+    return failureFromPayload(errorPayload, response.status, {
+      retryAfterHeader,
+    });
   }
   if (!isInterpretationResult(body)) {
     return {
@@ -563,12 +632,24 @@ export async function interpretText(
     const replyKind = parseReplyKind(
       (body as { reply_kind?: unknown }).reply_kind,
     );
+    const retryAfterSeconds =
+      replyKind === "busy" ||
+      (body as { retry_after_seconds?: unknown }).retry_after_seconds !==
+        undefined
+        ? parseRetryAfterSeconds(
+            (body as { retry_after_seconds?: unknown }).retry_after_seconds,
+            retryAfterHeader,
+          )
+        : undefined;
     const sanitized: InterpretationResult = {
       type: "clarification",
       question: body.question,
       missing_fields: body.missing_fields,
       ...(Array.isArray(rawOptions) ? { options: rawOptions } : {}),
       ...(replyKind ? { reply_kind: replyKind } : {}),
+      ...(retryAfterSeconds !== undefined
+        ? { retry_after_seconds: retryAfterSeconds }
+        : {}),
     };
     return { ok: true, data: sanitized, status: response.status };
   }

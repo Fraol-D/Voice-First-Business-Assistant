@@ -30,7 +30,9 @@ import {
   CANCELLED_BADGE_KEY,
   confirmRecordedEvent,
   extractDashboardInventoryItems,
+  extractDashboardInventoryTotal,
   extractEventItemName,
+  isBusyReply,
   isInformationalReply,
   isTextEventReady,
   mergeKnownItems,
@@ -42,6 +44,14 @@ import {
   resolveClarificationOptions,
   type PendingClarification,
 } from "@/lib/assistant/clarification";
+import {
+  BUSY_BADGE_KEY,
+  createBusyRetryState,
+  remainingRetrySeconds,
+  resolveBusyDisplayMessage,
+  retryBusyMessage,
+  type BusyRetryState,
+} from "@/lib/assistant/busy";
 import {
   extractExplicitDate,
   formatSalePurchaseConfirmation,
@@ -77,7 +87,7 @@ export type FeedItem =
       id: string;
       kind: "assistant-note";
       badge: string;
-      tone: "answer" | "error";
+      tone: "answer" | "error" | "busy";
       text: string;
       timestamp: string;
       queryType?: string;
@@ -86,6 +96,7 @@ export type FeedItem =
       recordedItem?: string | null;
       addedRecentItem?: string | null;
       undoState?: UndoState;
+      retryState?: BusyRetryState;
     }
   | {
       id: string;
@@ -277,12 +288,14 @@ export function AssistantWorkspace() {
   const [isInputFocused, setIsInputFocused] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [visualViewportHeight, setVisualViewportHeight] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const feedRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
   const confirmedEventRef = useRef<PendingEvent | null>(null);
   const knownItemsRef = useRef<string[]>([]);
+  const knownItemsTotalRef = useRef<number | null>(null);
   const recentItemsRef = useRef<string[]>([]);
   const feedItemsRef = useRef<FeedItem[]>([]);
   const undoExecutorRef = useRef<ReturnType<typeof createUndoExecutor> | null>(
@@ -292,6 +305,21 @@ export function AssistantWorkspace() {
   useEffect(() => {
     feedItemsRef.current = feedItems;
   }, [feedItems]);
+
+  const hasActiveRetryCountdown = feedItems.some(
+    (item) =>
+      item.kind === "assistant-note" &&
+      item.retryState !== undefined &&
+      remainingRetrySeconds(item.retryState, nowMs) > 0,
+  );
+
+  useEffect(() => {
+    if (!hasActiveRetryCountdown) return;
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveRetryCountdown]);
 
   useEffect(() => {
     let active = true;
@@ -303,6 +331,13 @@ export function AssistantWorkspace() {
           knownItemsRef.current = mergeKnownItems(
             inventoryItems,
             recentItemsRef.current,
+          );
+        }
+        const inventoryTotal = extractDashboardInventoryTotal(res.data);
+        if (inventoryTotal !== undefined) {
+          knownItemsTotalRef.current = Math.max(
+            inventoryTotal,
+            knownItemsRef.current.length,
           );
         }
       })
@@ -396,6 +431,24 @@ export function AssistantWorkspace() {
     setFeedItems((prev) => [...prev, item]);
   }
 
+  function pushBusyFeedItem(
+    rawMessage: string | undefined,
+    lastText: string,
+    retryAfterSeconds?: number,
+  ) {
+    const now = Date.now();
+    setNowMs(now);
+    pushFeed({
+      id: nextId("busy"),
+      kind: "assistant-note",
+      badge: t(BUSY_BADGE_KEY),
+      tone: "busy",
+      text: resolveBusyDisplayMessage(rawMessage, t("assistant.busyMessage")),
+      timestamp: t("common.justNow"),
+      retryState: createBusyRetryState(lastText, retryAfterSeconds, now),
+    });
+  }
+
   async function submitText(raw: string) {
     const trimmed = raw.trim();
 
@@ -427,6 +480,9 @@ export function AssistantWorkspace() {
         trimmed,
         {
           knownItems: knownItemsRef.current,
+          ...(knownItemsTotalRef.current !== null
+            ? { knownItemsTotal: knownItemsTotalRef.current }
+            : {}),
           recentItems: recentItemsRef.current,
         },
       );
@@ -457,8 +513,14 @@ export function AssistantWorkspace() {
       );
 
       if (!result.ok) {
+        if (result.kind === "busy") {
+          pushBusyFeedItem(result.message, trimmed, result.retry_after_seconds);
+          return;
+        }
         if (result.kind === "clarification") {
-          if (
+          if (isBusyReply({ reply_kind: result.reply_kind })) {
+            pushBusyFeedItem(result.message, trimmed, result.retry_after_seconds);
+          } else if (
             isInformationalReply({
               question: result.message,
               missing_fields: result.missing_fields,
@@ -521,6 +583,15 @@ export function AssistantWorkspace() {
           timestamp: t("assistant.needsInput"),
         });
 
+        return;
+      }
+
+      if (resolution.action === "busy") {
+        pushBusyFeedItem(
+          resolution.text,
+          trimmed,
+          resolution.retryAfterSeconds,
+        );
         return;
       }
 
@@ -656,6 +727,23 @@ export function AssistantWorkspace() {
   const handleClarificationOption = (option: string) => {
     void submitText(option);
   };
+
+  async function handleRetryBusyMessage(
+    feedItemId: string,
+    retryState: BusyRetryState,
+  ) {
+    if (busyRef.current) return;
+    await retryBusyMessage(retryState, async (text) => {
+      setFeedItems((prev) =>
+        prev.map((entry) =>
+          entry.id === feedItemId && entry.kind === "assistant-note"
+            ? { ...entry, retryState: undefined }
+            : entry,
+        ),
+      );
+      await submitText(text);
+    });
+  }
 
   const handleCancelClarification = () => {
     if (busyRef.current || !pendingClarification) return;
@@ -948,9 +1036,20 @@ export function AssistantWorkspace() {
           recentItemsRef.current,
           recordedItem,
         );
+        const prevKnownCount = knownItemsRef.current.length;
         knownItemsRef.current = mergeKnownItems(knownItemsRef.current, [
           recordedItem,
         ]);
+        const addedCount = knownItemsRef.current.length - prevKnownCount;
+        if (addedCount > 0) {
+          knownItemsTotalRef.current =
+            (knownItemsTotalRef.current ?? prevKnownCount) + addedCount;
+        } else if (
+          knownItemsTotalRef.current === null &&
+          knownItemsRef.current.length > 0
+        ) {
+          knownItemsTotalRef.current = knownItemsRef.current.length;
+        }
       }
 
       if (pendingEvent.card === "note") {
@@ -1262,6 +1361,11 @@ export function AssistantWorkspace() {
               const itemEventId = item.eventId;
               const isUndone = item.undoState?.status === "undone";
               const isUndoing = item.undoState?.status === "undoing";
+              const itemRetryState = item.retryState;
+              const retryRemaining = itemRetryState
+                ? remainingRetrySeconds(itemRetryState, nowMs)
+                : 0;
+              const retryDisabled = busy || retryRemaining > 0;
 
               return (
                 <div
@@ -1309,6 +1413,23 @@ export function AssistantWorkspace() {
                       <p className="text-xs text-muted mt-1.5 font-inter">
                         {t("records.undo.undoneNote")}
                       </p>
+                    ) : null}
+
+                    {itemRetryState ? (
+                      <div className="mt-3 pt-2.5 border-t border-border/70 flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleRetryBusyMessage(item.id, itemRetryState)
+                          }
+                          disabled={retryDisabled}
+                          className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3.5 py-1 text-xs font-medium text-foreground hover:border-border-strong hover:text-accent transition-colors active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {retryRemaining > 0
+                            ? t("assistant.tryAgainIn", { seconds: retryRemaining })
+                            : t("assistant.tryAgain")}
+                        </button>
+                      </div>
                     ) : null}
 
                     {itemEventId && !isUndone ? (
