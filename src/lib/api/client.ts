@@ -50,6 +50,82 @@ const CONNECTIVITY_MESSAGE =
 const TIMEOUT_MESSAGE = "The request timed out. Please try again.";
 const CREATE_EVENT_TIMEOUT_MESSAGE =
   "Saving timed out while waiting for the business service. Please try again.";
+const IDEMPOTENCY_CONFLICT_MESSAGE =
+  "This event conflicts with a previously submitted record using the same request key. Please cancel and re-enter the transaction.";
+
+const MAX_KNOWN_ITEMS = 200;
+const MAX_RECENT_ITEMS = 20;
+
+export function generateIdempotencyKey(): string {
+  if (
+    typeof globalThis.crypto !== "undefined" &&
+    typeof globalThis.crypto.randomUUID === "function"
+  ) {
+    return globalThis.crypto.randomUUID();
+  }
+  if (
+    typeof globalThis.crypto !== "undefined" &&
+    typeof globalThis.crypto.getRandomValues === "function"
+  ) {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  const segment = () =>
+    Math.floor(Math.random() * 0x1_0000_0000)
+      .toString(16)
+      .padStart(8, "0");
+  return `idem-${Date.now().toString(16)}-${segment()}-${segment()}`;
+}
+
+function dedupeStrings(
+  items: readonly string[] | undefined,
+  max: number,
+): string[] {
+  if (!Array.isArray(items) || items.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of items) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+    if (result.length >= max) break;
+  }
+  return result;
+}
+
+function sanitizeInterpretContext(
+  context: InterpretContext | null | undefined,
+): InterpretContext | undefined {
+  if (!context || typeof context !== "object") {
+    return undefined;
+  }
+  const out: InterpretContext = {};
+  if (typeof context.original_text === "string" && context.original_text.trim()) {
+    out.original_text = context.original_text;
+  }
+  if (context.previous_result) {
+    out.previous_result = context.previous_result;
+  }
+  const known = dedupeStrings(context.known_items, MAX_KNOWN_ITEMS);
+  if (known.length > 0) {
+    out.known_items = known;
+  }
+  const recent = dedupeStrings(context.recent_items, MAX_RECENT_ITEMS);
+  if (recent.length > 0) {
+    out.recent_items = recent;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 const CONFIG_MESSAGE =
   "Backend URL is not configured. Set NEXT_PUBLIC_API_URL and restart the app.";
@@ -148,19 +224,29 @@ function failureFromPayload(
       ? "UNAUTHORIZED"
       : httpStatus === 404
         ? "NOT_FOUND"
-        : undefined);
+        : httpStatus === 409
+          ? "IDEMPOTENCY_CONFLICT"
+          : undefined);
   const isClarification =
-    payload?.status === "needs_clarification" ||
-    code === "NEEDS_CLARIFICATION" ||
-    Boolean(missing?.length);
+    httpStatus !== 409 &&
+    (payload?.status === "needs_clarification" ||
+      code === "NEEDS_CLARIFICATION" ||
+      Boolean(missing?.length));
+
+  const detailText =
+    typeof payload?.detail === "string" && payload.detail.trim()
+      ? payload.detail
+      : undefined;
 
   const message =
     payload?.message ||
     payload?.error?.message ||
-    payload?.detail ||
+    detailText ||
     (httpStatus === 404
       ? "Requested API endpoint was not found (404)."
-      : "The business service could not complete this request.");
+      : httpStatus === 409
+        ? IDEMPOTENCY_CONFLICT_MESSAGE
+        : "The business service could not complete this request.");
 
   return {
     ok: false,
@@ -385,6 +471,8 @@ export async function interpretText(
     return { ok: false, kind: "config", message: AI_CONFIG_MESSAGE };
   }
 
+  const sanitizedContext = sanitizeInterpretContext(context);
+
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/interpret`, {
@@ -394,7 +482,9 @@ export async function interpretText(
         "Content-Type": "application/json",
       },
       body: JSON.stringify(
-        context ? { text, language, context } : { text, language },
+        sanitizedContext
+          ? { text, language, context: sanitizedContext }
+          : { text, language },
       ),
     });
   } catch {
@@ -464,14 +554,24 @@ export async function healthCheck(): Promise<ApiResult<HealthSuccess>> {
 export async function createEvent(
   payload: CreateEventRequest,
   initHeaders?: HeadersInit,
-  options?: { timeoutMs?: number; signal?: AbortSignal },
+  options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    idempotencyKey?: string;
+  },
 ): Promise<ApiResult<CreateEventSuccess>> {
+  const headers = new Headers(initHeaders);
+  const trimmedKey = options?.idempotencyKey?.trim();
+  if (trimmedKey) {
+    headers.set("Idempotency-Key", trimmedKey);
+  }
+
   const result = await request(
     "/api/v1/events",
     {
       method: "POST",
       body: JSON.stringify(payload),
-      headers: initHeaders,
+      headers,
       signal: options?.signal,
     },
     {

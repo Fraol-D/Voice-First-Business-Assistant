@@ -141,10 +141,12 @@ export async function transcribeAudio(
 
   if (
     typeof options.durationMs === "number" &&
-    Number.isFinite(options.durationMs) &&
-    options.durationMs >= 0
+    Number.isFinite(options.durationMs)
   ) {
-    formData.append("duration_ms", String(Math.round(options.durationMs)));
+    const roundedDurationMs = Math.round(options.durationMs);
+    if (roundedDurationMs > 0) {
+      formData.append("duration_ms", String(roundedDurationMs));
+    }
   }
 
   const timeoutMs = options.timeoutMs ?? TRANSCRIBE_TIMEOUT_MS;

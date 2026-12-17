@@ -6,6 +6,10 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth/auth-context";
 import { getDashboardSummary } from "@/lib/api/client";
 import type { DashboardResponse } from "@/lib/api/types";
+import {
+  formatSecondaryCurrenciesNote,
+  resolveInventoryDisplay,
+} from "@/lib/dashboard/helpers";
 import { formatAmount } from "@/lib/format";
 import { MeriLogo } from "@/components/landing/meri-logo";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -357,6 +361,18 @@ export default function DashboardPage() {
   const debt = activeData?.customer_debt;
   const inventory = activeData?.inventory;
   const recentActivity = activeData?.recent_activity ?? [];
+  const salesCurrencyNote = formatSecondaryCurrenciesNote(
+    activeData?.currency_breakdown?.sales_today,
+    sales?.currency,
+  );
+  const expensesCurrencyNote = formatSecondaryCurrenciesNote(
+    activeData?.currency_breakdown?.expenses_today,
+    expenses?.currency,
+  );
+  const debtCurrencyNote = formatSecondaryCurrenciesNote(
+    activeData?.currency_breakdown?.customer_debt,
+    debt?.currency,
+  );
 
   return (
     <div className="min-h-[100dvh] flex flex-col bg-background text-foreground transition-colors duration-200">
@@ -619,6 +635,11 @@ export default function DashboardPage() {
                     "0 sales recorded today"
                   )}
                 </div>
+                {salesCurrencyNote && (
+                  <div className="text-[11px] font-medium text-muted">
+                    {salesCurrencyNote}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -668,6 +689,11 @@ export default function DashboardPage() {
                     "0 expenses recorded today"
                   )}
                 </div>
+                {expensesCurrencyNote && (
+                  <div className="text-[11px] font-medium text-muted">
+                    {expensesCurrencyNote}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -718,6 +744,11 @@ export default function DashboardPage() {
                     "No outstanding debt"
                   )}
                 </div>
+                {debtCurrencyNote && (
+                  <div className="text-[11px] font-medium text-muted">
+                    {debtCurrencyNote}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -909,15 +940,19 @@ export default function DashboardPage() {
                   ))}
                 </div>
               ) : (() => {
-                const inventoryList =
-                  inventory?.all_items && inventory.all_items.length > 0
-                    ? inventory.all_items
-                    : inventory?.items ?? [];
+                const inventoryDisplay = resolveInventoryDisplay(inventory);
 
-                if (inventoryList.length === 0) {
+                if (inventoryDisplay.kind !== "items") {
+                  const isWellStocked = inventoryDisplay.kind === "all_well_stocked";
                   return (
                     <div className="rounded-xl border border-border/60 bg-background/40 p-6 text-center space-y-2.5">
-                      <div className="mx-auto flex size-10 items-center justify-center rounded-full bg-surface-strong text-muted">
+                      <div
+                        className={`mx-auto flex size-10 items-center justify-center rounded-full ${
+                          isWellStocked
+                            ? "bg-success/15 text-success"
+                            : "bg-surface-strong text-muted"
+                        }`}
+                      >
                         <svg
                           className="size-5"
                           fill="none"
@@ -929,19 +964,25 @@ export default function DashboardPage() {
                           <path
                             strokeLinecap="round"
                             strokeLinejoin="round"
-                            d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"
+                            d={
+                              isWellStocked
+                                ? "M5 13l4 4L19 7"
+                                : "M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"
+                            }
                           />
                         </svg>
                       </div>
                       <div className="font-display font-medium text-sm text-foreground">
-                        No inventory records found
+                        {inventoryDisplay.title}
                       </div>
                       <p className="text-xs text-muted max-w-sm mx-auto leading-relaxed">
-                        Purchases, sales, and stock adjustments recorded in Assistant will automatically update your on-hand quantities here.
+                        {inventoryDisplay.subtitle}
                       </p>
                     </div>
                   );
                 }
+
+                const inventoryList = inventoryDisplay.items;
 
                 return (
                   <div className="space-y-2.5 pt-1">

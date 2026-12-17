@@ -4,6 +4,7 @@ import {
   CREATE_EVENT_TIMEOUT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   createEvent,
+  generateIdempotencyKey,
   queryBusiness,
   healthCheck,
   getAuthHeaders,
@@ -828,6 +829,291 @@ test("createEvent returns ok only after committed 2xx response with event and re
 
     const missingEvent = await createEvent(samplePayload, authHeaders);
     assert.equal(missingEvent.ok, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("createEvent sends Idempotency-Key header, reuses same key on retry after timeout, and uses a fresh key for a new event", async () => {
+  const originalFetch = globalThis.fetch;
+  const capturedKeys: Array<string | null> = [];
+  let attempt = 0;
+
+  globalThis.fetch = async (_input, init) => {
+    attempt += 1;
+    const headers = new Headers(init?.headers);
+    capturedKeys.push(headers.get("Idempotency-Key"));
+
+    if (attempt === 1) {
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          },
+          { once: true },
+        );
+      });
+    }
+
+    return new Response(
+      JSON.stringify({
+        success: true,
+        event: { id: `ev-${attempt}`, event_type: "purchase", data: {} },
+        message: "Purchase recorded.",
+      }),
+      { status: 201 },
+    );
+  };
+
+  try {
+    const firstEventKey = generateIdempotencyKey();
+    const payloadA = {
+      business_id: "business_123",
+      language: "en",
+      event_type: "purchase" as const,
+      data: { item: "Shoes", quantity: 34, amount: 153000, currency: "ETB" },
+    };
+    const authHeaders = { Authorization: "Bearer valid-jwt-token" };
+
+    // Attempt 1 times out
+    const timedOut = await createEvent(payloadA, authHeaders, {
+      timeoutMs: 20,
+      idempotencyKey: firstEventKey,
+    });
+    assert.equal(timedOut.ok, false);
+
+    // Retry reuses exact same key
+    const retried = await createEvent(payloadA, authHeaders, {
+      timeoutMs: 5_000,
+      idempotencyKey: firstEventKey,
+    });
+    assert.equal(retried.ok, true);
+
+    // A brand-new event gets a distinct key
+    const secondEventKey = generateIdempotencyKey();
+    assert.notEqual(secondEventKey, firstEventKey);
+    const second = await createEvent(
+      {
+        ...payloadA,
+        event_type: "sale",
+        data: { item: "Shoes", quantity: 5, amount: 30000, currency: "ETB" },
+      },
+      authHeaders,
+      { idempotencyKey: secondEventKey },
+    );
+    assert.equal(second.ok, true);
+
+    assert.deepEqual(capturedKeys, [
+      firstEventKey,
+      firstEventKey,
+      secondEventKey,
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("createEvent maps HTTP 409 idempotency conflict to a clear non-clarification error", async () => {
+  const originalFetch = globalThis.fetch;
+  const authHeaders = { Authorization: "Bearer valid-jwt-token" };
+  const payload = {
+    business_id: "business_123",
+    language: "en",
+    event_type: "sale" as const,
+    data: { item: "Shoes", quantity: 5, amount: 30000, currency: "ETB" },
+  };
+
+  try {
+    // 409 with empty body gets clear fallback message and IDEMPOTENCY_CONFLICT code
+    globalThis.fetch = async () => new Response(JSON.stringify({}), { status: 409 });
+    const emptyConflict = await createEvent(payload, authHeaders, {
+      idempotencyKey: "key-conflict-1",
+    });
+    assert.equal(emptyConflict.ok, false);
+    if (!emptyConflict.ok) {
+      assert.equal(emptyConflict.status, 409);
+      assert.equal(emptyConflict.kind, "error");
+      assert.equal(emptyConflict.code, "IDEMPOTENCY_CONFLICT");
+      assert.match(emptyConflict.message, /conflict/i);
+    }
+
+    // 409 with backend detail preserves backend detail
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({ detail: "Idempotency-Key already used with a different payload." }),
+        { status: 409 },
+      );
+    const detailConflict = await createEvent(payload, authHeaders, {
+      idempotencyKey: "key-conflict-2",
+    });
+    assert.equal(detailConflict.ok, false);
+    if (!detailConflict.ok) {
+      assert.equal(detailConflict.status, 409);
+      assert.equal(detailConflict.kind, "error");
+      assert.equal(detailConflict.code, "IDEMPOTENCY_CONFLICT");
+      assert.match(detailConflict.message, /different payload/i);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("generateIdempotencyKey falls back safely when crypto.randomUUID is unavailable", () => {
+  const originalCrypto = globalThis.crypto;
+  try {
+    Object.defineProperty(globalThis, "crypto", {
+      value: undefined,
+      configurable: true,
+    });
+    const k1 = generateIdempotencyKey();
+    const k2 = generateIdempotencyKey();
+    assert.ok(k1.length >= 16);
+    assert.ok(k2.length >= 16);
+    assert.notEqual(k1, k2);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", {
+      value: originalCrypto,
+      configurable: true,
+    });
+  }
+});
+
+test("interpretText sends known_items and recent_items on fresh messages and omits empty arrays", async () => {
+  const previous = process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+  process.env.NEXT_PUBLIC_AI_ENGINE_URL = "https://ai.example.com";
+  const originalFetch = globalThis.fetch;
+  const capturedBodies: Array<Record<string, unknown>> = [];
+
+  globalThis.fetch = async (_input, init) => {
+    capturedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+    return new Response(
+      JSON.stringify({
+        type: "clarification",
+        question: "Which item did you sell: Shoes or Socks?",
+        missing_fields: ["item"],
+        options: ["Shoes", "Socks"],
+      }),
+      { status: 200 },
+    );
+  };
+
+  try {
+    const res1 = await interpretText("I sold 5 pair each 6,000 birr", "en", {
+      known_items: ["Shoes", "shoes", "Socks", "  "],
+      recent_items: ["Shoes"],
+    });
+    assert.equal(res1.ok, true);
+    assert.deepEqual(capturedBodies[0], {
+      text: "I sold 5 pair each 6,000 birr",
+      language: "en",
+      context: {
+        known_items: ["Shoes", "Socks"],
+        recent_items: ["Shoes"],
+      },
+    });
+
+    // Empty arrays are omitted and empty context object is omitted altogether
+    const res2 = await interpretText("Hello", "en", {
+      known_items: [],
+      recent_items: [],
+    });
+    assert.equal(res2.ok, true);
+    assert.deepEqual(capturedBodies[1], {
+      text: "Hello",
+      language: "en",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous === undefined) {
+      delete process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+    } else {
+      process.env.NEXT_PUBLIC_AI_ENGINE_URL = previous;
+    }
+  }
+});
+
+test("queryBusiness accepts inventory_value query_type and returns the backend message", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        success: true,
+        query_type: "inventory_value",
+        result: {
+          total: 153000,
+          currency: "ETB",
+          items: [{ item: "Shoes", quantity: 34, unit_cost: 4500, value: 153000 }],
+        },
+        message: "Your current inventory is worth 153,000 ETB (34 Shoes).",
+      }),
+      { status: 200 },
+    );
+
+  try {
+    const result = await queryBusiness(
+      {
+        business_id: "business_123",
+        language: "am",
+        query: "What is my inventory value?",
+      },
+      { Authorization: "Bearer valid-jwt-token" },
+    );
+
+    assert.equal(result.ok, true);
+    if (result.ok) {
+      assert.equal(result.data.query_type, "inventory_value");
+      assert.equal(
+        result.data.message,
+        "Your current inventory is worth 153,000 ETB (34 Shoes).",
+      );
+      assert.deepEqual(result.data.result, {
+        total: 153000,
+        currency: "ETB",
+        items: [{ item: "Shoes", quantity: 34, unit_cost: 4500, value: 153000 }],
+      });
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("getDashboardSummary preserves optional currency_breakdown and inventory.all_items", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        sales_today: { amount: 3000, currency: "ETB", count: 2 },
+        expenses_today: { amount: 500, currency: "ETB", count: 1 },
+        customer_debt: { total: 0, currency: "ETB", customers: [] },
+        inventory: {
+          total_items: 2,
+          low_stock_count: 0,
+          items: [],
+          all_items: [
+            { item: "Shoes", quantity: 34, unit: "pcs" },
+            { item: "Socks", quantity: 25, unit: "pcs" },
+          ],
+        },
+        recent_activity: [],
+        currency_breakdown: {
+          sales_today: { ETB: 3000, USD: 50 },
+        },
+      }),
+      { status: 200 },
+    );
+
+  try {
+    const res = await getDashboardSummary({ Authorization: "Bearer valid-jwt-token" });
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.data.inventory.all_items?.length, 2);
+      assert.deepEqual(res.data.currency_breakdown, {
+        sales_today: { ETB: 3000, USD: 50 },
+      });
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }

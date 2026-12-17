@@ -111,3 +111,40 @@ export function formatElapsedSeconds(seconds: number): string {
   const secs = clamped % 60;
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
+
+/**
+ * Returns a monotonic timestamp in milliseconds (performance.now() when
+ * available, falling back to Date.now()) so wall-clock adjustments cannot
+ * produce zero or negative recording durations.
+ */
+export function monotonicNow(): number {
+  if (
+    typeof globalThis.performance !== "undefined" &&
+    typeof globalThis.performance.now === "function"
+  ) {
+    return globalThis.performance.now();
+  }
+  return Date.now();
+}
+
+/**
+ * Computes a positive integer duration in milliseconds between monotonic
+ * start and stop timestamps, or 0 when the duration is unknown/non-positive.
+ */
+export function measureRecordingDurationMs(
+  startedAt: number | null,
+  stoppedAt: number = monotonicNow(),
+): number {
+  if (
+    startedAt === null ||
+    !Number.isFinite(startedAt) ||
+    !Number.isFinite(stoppedAt)
+  ) {
+    return 0;
+  }
+  const elapsed = stoppedAt - startedAt;
+  if (elapsed <= 0) {
+    return 0;
+  }
+  return Math.max(1, Math.round(elapsed));
+}

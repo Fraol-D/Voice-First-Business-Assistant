@@ -11,20 +11,25 @@ import type {
 import { formatAmount } from "@/lib/format";
 import { formatTranslation } from "@/lib/i18n";
 import {
+  buildInterpretationContext,
   buildTextEventRequest,
   CANCELLED_BADGE_KEY,
   confirmRecordedEvent,
   DEFAULT_SCOPE_OPTIONS,
   eventDataForConfirmation,
+  extractDashboardInventoryItems,
+  extractEventItemName,
   isCancelCommand,
   isInformationalReply,
   isScopeAnswer,
   isTextEventReady,
   isUnrelatedToPending,
+  mergeKnownItems,
   nextClarificationState,
   prepareInterpretationRequest,
   QUERY_ANSWER_BADGE_KEY,
   RECORDED_EVENT_BADGE_KEY,
+  recordRecentItem,
   resolveAssistantTurn,
   resolveClarificationOptions,
   type PendingClarification,
@@ -1247,7 +1252,7 @@ test("confirm save path shows immediate in-flight saving state, blocks double co
   assert.match(confirmFn, /if \(!pendingEvent \|\| busyRef\.current\) return;/);
   assert.match(confirmFn, /busyRef\.current = true;/);
   assert.match(confirmFn, /setManualSubmitting\(true\);/);
-  assert.match(confirmFn, /await confirmRecordedEvent\(\s*pendingEvent\.request,\s*createEvent,?\s*\)/);
+  assert.match(confirmFn, /await confirmRecordedEvent\(\s*pendingEvent\.request,\s*createEvent,\s*pendingEvent\.idempotencyKey,?\s*\)/);
   // No blocking dashboard or summary refetch before showing success
   assert.equal(confirmFn.includes("getDashboardSummary"), false);
   assert.equal(confirmFn.includes("queryBusiness"), false);
@@ -1262,4 +1267,143 @@ test("confirm save path shows immediate in-flight saving state, blocks double co
   assert.match(modalSrc, /role="status"/);
   assert.match(modalSrc, /t\("assistant\.sendingRecord"\)/);
   assert.match(modalSrc, /t\("manualModal\.recordingInProgress"\)/);
+});
+
+test("buildInterpretationContext and prepareInterpretationRequest send known_items and recent_items after a confirmed purchase of Shoes, including on a fresh message", () => {
+  const purchaseRequest = buildTextEventRequest(
+    "purchase",
+    { item: "Shoes", quantity: 34, amount: 153000, currency: "ETB" },
+    "en",
+    "business_123",
+  );
+  const confirmedItem = extractEventItemName(purchaseRequest);
+  assert.equal(confirmedItem, "Shoes");
+
+  let recentItems: string[] = [];
+  let knownItems = extractDashboardInventoryItems({
+    sales_today: { amount: 0, currency: "ETB", count: 0 },
+    expenses_today: { amount: 0, currency: "ETB", count: 0 },
+    customer_debt: { total: 0, currency: "ETB", customers: [] },
+    inventory: {
+      total_items: 1,
+      low_stock_count: 0,
+      items: [],
+      all_items: [{ item: "Socks", quantity: 20, unit: "pcs" }],
+    },
+    recent_activity: [],
+  });
+
+  recentItems = recordRecentItem(recentItems, confirmedItem!);
+  knownItems = mergeKnownItems(knownItems, [confirmedItem!]);
+
+  // Fresh message with no pending clarification still sends known_items and recent_items
+  const fresh = prepareInterpretationRequest(
+    null,
+    "I sold 5 pair each 6,000 birr",
+    { knownItems, recentItems },
+  );
+  assert.equal(fresh.continues, null);
+  assert.equal(fresh.text, "I sold 5 pair each 6,000 birr");
+  assert.deepEqual(fresh.context, {
+    known_items: ["Socks", "Shoes"],
+    recent_items: ["Shoes"],
+  });
+
+  // Case-insensitive deduplication & omission of empty arrays
+  assert.equal(buildInterpretationContext(null, { knownItems: [], recentItems: [] }), null);
+  assert.deepEqual(
+    buildInterpretationContext(null, {
+      knownItems: ["Shoes", "shoes", "SOCKS", "  "],
+      recentItems: ["shoes", "Shoes"],
+    }),
+    {
+      known_items: ["Shoes", "SOCKS"],
+      recent_items: ["shoes"],
+    },
+  );
+
+  // Most recent item comes first and caps at 20
+  let recent: string[] = [];
+  for (let i = 1; i <= 25; i += 1) {
+    recent = recordRecentItem(recent, `Item-${i}`);
+  }
+  recent = recordRecentItem(recent, "item-20");
+  assert.equal(recent.length, 20);
+  assert.equal(recent[0], "item-20");
+  assert.equal(
+    recent.filter((entry) => entry.toLowerCase() === "item-20").length,
+    1,
+  );
+});
+
+test("clarification flow handles item disambiguation options like Shoes or Socks and keeps option replies attached", () => {
+  const session: Session = { pending: null };
+  const itemClarification: InterpretationResult = {
+    type: "clarification",
+    question: "Which item did you sell: Shoes or Socks?",
+    missing_fields: ["item"],
+    options: ["Shoes", "Socks"],
+  };
+
+  const first = turn(session, "I sold 5 pair each 6,000 birr", itemClarification);
+  assert.equal(first.resolution.action, "clarification");
+  if (first.resolution.action === "clarification") {
+    assert.deepEqual(first.resolution.options, ["Shoes", "Socks"]);
+  }
+
+  const chosen = prepareInterpretationRequest(session.pending, "Shoes", {
+    knownItems: ["Shoes", "Socks"],
+    recentItems: ["Shoes"],
+  });
+  assert.equal(chosen.abandonedPending, false);
+  assert.equal(chosen.continues, session.pending);
+  assert.deepEqual(chosen.context, {
+    original_text: "I sold 5 pair each 6,000 birr",
+    previous_result: {
+      type: "clarification",
+      missing_fields: ["item"],
+      question: "Which item did you sell: Shoes or Socks?",
+    },
+    known_items: ["Shoes", "Socks"],
+    recent_items: ["Shoes"],
+  });
+  assert.match(chosen.text, /User clarification answer: Shoes/);
+
+  // Even an option starting with a chatter-like word stays attached when listed in pending.options
+  const chatterOptionPending: PendingClarification = {
+    originalText: "I sold 2 pair",
+    question: "Which item did you sell: Cool Jacket or Shoes?",
+    missingFields: ["item"],
+    priorAnswers: [],
+    options: ["Cool Jacket", "Shoes"],
+  };
+  assert.equal(isUnrelatedToPending("Cool Jacket", chatterOptionPending), false);
+  assert.equal(isUnrelatedToPending("Ok, Shoes", chatterOptionPending), false);
+});
+
+test("confirmRecordedEvent forwards the staged idempotencyKey identically on retries and supports a new key per event", async () => {
+  const sentKeys: Array<string | undefined> = [];
+  const postEvent = async (
+    request: CreateEventRequest,
+    _headers?: HeadersInit,
+    options?: { idempotencyKey?: string },
+  ) => {
+    sentKeys.push(options?.idempotencyKey);
+    return request;
+  };
+
+  const request = buildTextEventRequest(
+    "sale",
+    { item: "Shoes", quantity: 5, amount: 30000, currency: "ETB" },
+    "en",
+    "business_123",
+  );
+
+  // Retry of same staged event reuses same key
+  await confirmRecordedEvent(request, postEvent, "staged-key-1");
+  await confirmRecordedEvent(request, postEvent, "staged-key-1");
+  // Next staged event uses a different key
+  await confirmRecordedEvent(request, postEvent, "staged-key-2");
+
+  assert.deepEqual(sentKeys, ["staged-key-1", "staged-key-1", "staged-key-2"]);
 });
