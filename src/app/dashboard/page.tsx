@@ -10,6 +10,7 @@ import {
   formatSecondaryCurrenciesNote,
   resolveInventoryDisplay,
 } from "@/lib/dashboard/helpers";
+import { extractInventoryStockList } from "@/lib/assistant/stock-guard";
 import { formatAmount } from "@/lib/format";
 import { MeriLogo } from "@/components/landing/meri-logo";
 import { LanguageSwitcher } from "@/components/language-switcher";
@@ -123,6 +124,11 @@ function getEventTypeBadge(type: string): { label: string; className: string } {
       return {
         label: "Debt",
         className: "bg-warning/15 text-warning border-warning/20",
+      };
+    case "debt_payment":
+      return {
+        label: "Repayment",
+        className: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
       };
     case "inventory_adjustment":
       return {
@@ -1202,6 +1208,7 @@ export default function DashboardPage() {
           enabled={Boolean(user)}
           previewMode={previewMode}
           refreshToken={recordsRefreshToken}
+          knownStock={extractInventoryStockList(activeData)}
           onRecordsMutated={fetchDashboardData}
         />
       </main>

@@ -13,6 +13,7 @@ import {
   getAuthHeaders,
   getDashboardSummary,
   interpretText,
+  isInsufficientStockFailure,
   request,
   updateEvent,
 } from "./client";
@@ -1577,3 +1578,243 @@ test("interpretText maps reply_kind 'busy', HTTP 429, HTTP 503 provider_busy, an
 
 
 
+
+test("createEvent and updateEvent append allow_oversell=true query param only when allowOversell is true without extra body fields", async () => {
+  const originalFetch = globalThis.fetch;
+  const captured: Array<{ url: string; method?: string; body: Record<string, unknown> }> = [];
+
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    captured.push({
+      url,
+      method: init?.method,
+      body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+    });
+    return new Response(
+      JSON.stringify({
+        success: true,
+        event: {
+          id: "evt_stock_1",
+          event_type: "sale",
+          data: { item: "shirts", quantity: 5, amount: 2500, currency: "ETB" },
+        },
+        message: "Sale saved.",
+      }),
+      { status: 201 },
+    );
+  };
+
+  try {
+    const payload = {
+      business_id: "business_123",
+      language: "en",
+      event_type: "sale" as const,
+      data: { item: "shirts", quantity: 5, amount: 2500, currency: "ETB" },
+    };
+    const headers = { Authorization: "Bearer valid-jwt" };
+
+    const normalCreate = await createEvent(payload, headers);
+    assert.equal(normalCreate.ok, true);
+
+    const overrideCreate = await createEvent(payload, headers, {
+      allowOversell: true,
+      idempotencyKey: "key-oversell-1",
+    });
+    assert.equal(overrideCreate.ok, true);
+
+    const normalPatch = await updateEvent("evt_stock_1", payload.data, headers);
+    assert.equal(normalPatch.ok, true);
+
+    const overridePatch = await updateEvent("evt_stock_1", payload.data, headers, {
+      allowOversell: true,
+    });
+    assert.equal(overridePatch.ok, true);
+
+    assert.equal(captured[0].url, "https://api.example.com/api/v1/events");
+    assert.equal(captured[1].url, "https://api.example.com/api/v1/events?allow_oversell=true");
+    assert.equal("allow_oversell" in captured[1].body, false);
+    assert.equal("allowOversell" in captured[1].body, false);
+
+    assert.equal(captured[2].url, "https://api.example.com/api/v1/events/evt_stock_1");
+    assert.equal(
+      captured[3].url,
+      "https://api.example.com/api/v1/events/evt_stock_1?allow_oversell=true",
+    );
+    assert.deepEqual(Object.keys(captured[3].body), ["data"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("createEvent and updateEvent parse HTTP 409 INSUFFICIENT_STOCK into a typed error with item, available, requested, and unit", async () => {
+  const originalFetch = globalThis.fetch;
+  const authHeaders = { Authorization: "Bearer valid-jwt" };
+  const salePayload = {
+    business_id: "business_123",
+    language: "en",
+    event_type: "sale" as const,
+    data: { item: "shirts", quantity: 5, amount: 2500, currency: "ETB" },
+  };
+
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          error: {
+            code: "INSUFFICIENT_STOCK",
+            message: "Only 2 shirts in stock, but this sale is for 5.",
+            details: {
+              item: "shirts",
+              available: 2,
+              requested: 5,
+              unit: "pcs",
+            },
+          },
+        }),
+        { status: 409 },
+      );
+
+    const createRes = await createEvent(salePayload, authHeaders);
+    assert.equal(createRes.ok, false);
+    assert.equal(isInsufficientStockFailure(createRes), true);
+    if (isInsufficientStockFailure(createRes)) {
+      assert.equal(createRes.status, 409);
+      assert.equal(createRes.code, "INSUFFICIENT_STOCK");
+      assert.equal(
+        createRes.message,
+        "Only 2 shirts in stock, but this sale is for 5.",
+      );
+      assert.deepEqual(createRes.details, {
+        item: "shirts",
+        available: 2,
+        requested: 5,
+        unit: "pcs",
+      });
+    }
+
+    // Also handles null unit on PATCH
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          error: {
+            code: "INSUFFICIENT_STOCK",
+            message: "Only 3 shirts in stock, but this sale is for 6.",
+            details: {
+              item: "shirts",
+              available: 3,
+              requested: 6,
+              unit: null,
+            },
+          },
+        }),
+        { status: 409 },
+      );
+
+    const patchRes = await updateEvent("evt_1", salePayload.data, authHeaders);
+    assert.equal(isInsufficientStockFailure(patchRes), true);
+    if (isInsufficientStockFailure(patchRes)) {
+      assert.equal(patchRes.details.unit, null);
+      assert.equal(patchRes.details.available, 3);
+      assert.equal(patchRes.details.requested, 6);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("interpretText sends context.recent_event and parses update_event and debt_payment results", async () => {
+  const previous = process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+  process.env.NEXT_PUBLIC_AI_ENGINE_URL = "https://ai.example.com";
+  const originalFetch = globalThis.fetch;
+  const capturedBodies: Array<Record<string, unknown>> = [];
+
+  try {
+    globalThis.fetch = async (_input, init) => {
+      capturedBodies.push(
+        JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      );
+      return new Response(
+        JSON.stringify({
+          type: "update_event",
+          event_id: "evt_42",
+          event_type: "sale",
+          data: { item: "shirts", quantity: 4, amount: 2000, currency: "ETB" },
+          changes: {
+            quantity: { from: 3, to: 4 },
+            amount: { from: 1500, to: 2000 },
+          },
+          message: "Updated sale to 4 shirts (2,000 ETB).",
+        }),
+        { status: 200 },
+      );
+    };
+
+    const updateRes = await interpretText("no, I meant 4", "en", {
+      recent_event: {
+        id: "evt_42",
+        event_type: "sale",
+        item: "shirts",
+        quantity: 3,
+        amount: 1500,
+        unit_price: 500,
+        currency: "etb",
+        paid_amount: 0,
+        customer: "Abebe",
+      },
+    });
+
+    assert.equal(updateRes.ok, true);
+    assert.deepEqual(capturedBodies[0], {
+      text: "no, I meant 4",
+      language: "en",
+      context: {
+        recent_event: {
+          id: "evt_42",
+          event_type: "sale",
+          item: "shirts",
+          quantity: 3,
+          amount: 1500,
+          unit_price: 500,
+          currency: "ETB",
+          customer: "Abebe",
+          paid_amount: 0,
+        },
+      },
+    });
+    if (updateRes.ok && updateRes.data.type === "update_event") {
+      assert.equal(updateRes.data.event_id, "evt_42");
+      assert.equal(updateRes.data.event_type, "sale");
+      assert.deepEqual(updateRes.data.changes, {
+        quantity: { from: 3, to: 4 },
+        amount: { from: 1500, to: 2000 },
+      });
+    }
+
+    // Accepts debt_payment create_event
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          type: "create_event",
+          event_type: "debt_payment",
+          data: { customer: "Abebe", amount: 400, currency: "ETB" },
+        }),
+        { status: 200 },
+      );
+
+    const repayRes = await interpretText("Abebe paid back 400 birr", "en");
+    assert.equal(repayRes.ok, true);
+    if (repayRes.ok && repayRes.data.type === "create_event") {
+      assert.equal(repayRes.data.event_type, "debt_payment");
+      assert.equal(repayRes.data.data.amount, 400);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous === undefined) {
+      delete process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+    } else {
+      process.env.NEXT_PUBLIC_AI_ENGINE_URL = previous;
+    }
+  }
+});

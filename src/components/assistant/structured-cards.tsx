@@ -2,13 +2,19 @@
 
 import React from "react";
 import { useTranslation } from "@/lib/i18n";
+import type { InsufficientStockDetails } from "@/lib/api/types";
+import {
+  formatInsufficientStockMessage,
+  type StockWarning,
+} from "@/lib/assistant/stock-guard";
 import type { UndoStatus } from "@/lib/records/undo";
 
 export interface SaleExpenseCardProps {
-  type?: "sale" | "expense";
+  type?: "sale" | "expense" | "debt_payment";
   headline: string; // e.g. "3 shirts · ETB 900" or "Transport · ETB 400"
   timestamp?: string;
   subtitle?: string;
+  creditSummary?: string | null;
   undoStatus?: UndoStatus;
   undoError?: string | null;
   onUndo?: () => void;
@@ -19,12 +25,14 @@ export function SaleExpenseCard({
   headline,
   timestamp,
   subtitle,
+  creditSummary,
   undoStatus,
   undoError,
   onUndo,
 }: SaleExpenseCardProps) {
   const { t } = useTranslation();
   const isSale = type === "sale";
+  const isDebtPayment = type === "debt_payment";
   const resolvedTimestamp = timestamp ?? t("common.justNow");
   const isUndone = undoStatus === "undone";
   const isUndoing = undoStatus === "undoing";
@@ -39,7 +47,9 @@ export function SaleExpenseCard({
                 ? "badge-expense"
                 : isSale
                   ? "badge-sale"
-                  : "badge-expense"
+                  : isDebtPayment
+                    ? "badge-inventory"
+                    : "badge-expense"
             }`}
           >
             {isSale && !isUndone && (
@@ -48,7 +58,11 @@ export function SaleExpenseCard({
                 aria-hidden="true"
               />
             )}
-            {isSale ? t("cards.saleRecorded") : t("cards.expenseRecorded")}
+            {isSale
+              ? t("cards.saleRecorded")
+              : isDebtPayment
+                ? t("cards.debtPaymentRecorded")
+                : t("cards.expenseRecorded")}
           </span>
           {isUndone ? (
             <span className="inline-flex items-center rounded-full border border-border bg-surface-strong px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
@@ -61,6 +75,11 @@ export function SaleExpenseCard({
       <div className={`card-amount break-words ${isUndone ? "line-through text-muted" : ""}`}>
         {headline}
       </div>
+      {!isUndone && creditSummary ? (
+        <p className="text-xs font-medium text-warning mt-1.5 font-inter break-words">
+          {creditSummary}
+        </p>
+      ) : null}
       {isUndone ? (
         <p className="text-xs text-muted mt-1.5 font-inter break-words">
           {t("records.undo.undoneNote")}
@@ -69,7 +88,11 @@ export function SaleExpenseCard({
         <p className="text-xs text-muted mt-1.5 font-inter break-words">{subtitle}</p>
       ) : (
         <p className="text-xs text-muted mt-1.5 font-inter break-words">
-          {isSale ? t("cards.salesBalanceNote") : t("cards.expenseLogsNote")}
+          {isSale
+            ? t("cards.salesBalanceNote")
+            : isDebtPayment
+              ? t("cards.debtPaymentRecorded")
+              : t("cards.expenseLogsNote")}
         </p>
       )}
 
@@ -201,6 +224,168 @@ export function ClarificationCard({
               {t("common.cancel")}
             </button>
           ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export interface UpdateConfirmationCardProps {
+  changesSummary: string;
+  message?: string;
+  status: "pending" | "saving" | "confirmed" | "cancelled";
+  stockWarning?: StockWarning | null;
+  oversellConflict?: InsufficientStockDetails | null;
+  error?: string | null;
+  timestamp?: string;
+  onConfirm?: () => void;
+  onRecordAnyway?: () => void;
+  onCancel?: () => void;
+}
+
+export function UpdateConfirmationCard({
+  changesSummary,
+  message,
+  status,
+  stockWarning,
+  oversellConflict,
+  error,
+  timestamp,
+  onConfirm,
+  onRecordAnyway,
+  onCancel,
+}: UpdateConfirmationCardProps) {
+  const { t } = useTranslation();
+  const resolvedTimestamp = timestamp ?? t("common.justNow");
+  const isSaving = status === "saving";
+  const isDone = status === "confirmed" || status === "cancelled";
+
+  const badgeLabel =
+    status === "confirmed"
+      ? t("correction.updatedBadge")
+      : status === "cancelled"
+        ? t("assistant.cancelled")
+        : t("correction.badge");
+
+  return (
+    <div className={`assistant-card w-full ${status === "cancelled" ? "opacity-75" : ""}`}>
+      <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 mb-2">
+        <span
+          className={`assistant-card-badge shrink-0 ${
+            status === "confirmed"
+              ? "badge-sale"
+              : status === "cancelled"
+                ? "badge-expense"
+                : "badge-clarification"
+          }`}
+        >
+          {badgeLabel}
+        </span>
+        <span className="card-timestamp shrink-0">{resolvedTimestamp}</span>
+      </div>
+
+      <p className="text-sm sm:text-base text-foreground font-inter font-medium leading-relaxed break-words">
+        {message || t("correction.title")}
+      </p>
+
+      {changesSummary ? (
+        <div className="mt-2 rounded-xl border border-border bg-surface-subtle px-3 py-2 text-xs sm:text-sm text-foreground font-inter break-words">
+          {changesSummary}
+        </div>
+      ) : null}
+
+      {!isDone && !oversellConflict && stockWarning ? (
+        <div
+          className="mt-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground font-inter space-y-0.5"
+          role="status"
+        >
+          <div className="font-semibold text-warning uppercase tracking-wider text-[10px]">
+            {t("stockGuard.warningBadge")}
+          </div>
+          <p>{formatInsufficientStockMessage(stockWarning, t)}</p>
+        </div>
+      ) : null}
+
+      {!isDone && oversellConflict ? (
+        <div
+          className="mt-2.5 rounded-xl border border-warning/50 bg-warning/15 px-3 py-2 text-xs sm:text-sm text-foreground font-inter"
+          role="alert"
+        >
+          {formatInsufficientStockMessage(oversellConflict, t)}
+        </div>
+      ) : null}
+
+      {error && !oversellConflict ? (
+        <p
+          className="mt-2.5 rounded-xl border border-error/40 bg-error/10 px-3 py-2 text-xs sm:text-sm text-foreground font-inter"
+          role="alert"
+        >
+          {error}
+        </p>
+      ) : null}
+
+      {status === "confirmed" ? (
+        <p className="text-xs text-muted mt-2 font-inter">
+          {t("correction.appliedNote")}
+        </p>
+      ) : status === "cancelled" && !error ? (
+        <p className="text-xs text-muted mt-2 font-inter">
+          {t("correction.cancelledNote")}
+        </p>
+      ) : null}
+
+      {!isDone ? (
+        <div className="mt-3 pt-2.5 border-t border-border/70 flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={onCancel}
+            className="inline-flex items-center justify-center rounded-full border border-border px-4 py-2 min-h-[40px] text-xs font-medium text-muted hover:text-foreground hover:border-border-strong transition-colors active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {t("common.cancel")}
+          </button>
+
+          {oversellConflict ? (
+            <button
+              type="button"
+              disabled={isSaving}
+              aria-busy={isSaving}
+              onClick={onRecordAnyway}
+              className="inline-flex items-center justify-center gap-1.5 rounded-full bg-warning hover:opacity-90 px-4 py-2 min-h-[40px] text-xs font-semibold text-white transition-colors active:scale-95 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {isSaving ? (
+                <>
+                  <span
+                    className="inline-block size-3 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                    aria-hidden="true"
+                  />
+                  <span>{t("correction.saving")}</span>
+                </>
+              ) : (
+                t("stockGuard.recordAnyway")
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isSaving}
+              aria-busy={isSaving}
+              onClick={onConfirm}
+              className="inline-flex items-center justify-center gap-1.5 rounded-full bg-accent hover:opacity-90 px-4 py-2 min-h-[40px] text-xs font-semibold text-white transition-colors active:scale-95 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {isSaving ? (
+                <>
+                  <span
+                    className="inline-block size-3 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                    aria-hidden="true"
+                  />
+                  <span>{t("correction.saving")}</span>
+                </>
+              ) : (
+                t("correction.confirm")
+              )}
+            </button>
+          )}
         </div>
       ) : null}
     </div>

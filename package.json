@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test src/lib/api/client.test.ts src/lib/assistant/busy.test.ts src/lib/assistant/clarification.test.ts src/lib/assistant/confirmation.test.ts src/lib/assistant/item-context.test.ts src/lib/dashboard/helpers.test.ts src/lib/records/query.test.ts src/lib/records/edit-form.test.ts src/lib/records/undo.test.ts src/lib/voice/fallback.test.ts src/lib/voice/transcribe.test.ts src/lib/voxide/client.test.ts"
+    "test": "tsx --test src/lib/api/client.test.ts src/lib/assistant/busy.test.ts src/lib/assistant/clarification.test.ts src/lib/assistant/confirmation.test.ts src/lib/assistant/corrections.test.ts src/lib/assistant/item-context.test.ts src/lib/assistant/stock-guard.test.ts src/lib/dashboard/helpers.test.ts src/lib/records/credit.test.ts src/lib/records/query.test.ts src/lib/records/edit-form.test.ts src/lib/records/undo.test.ts src/lib/voice/fallback.test.ts src/lib/voice/transcribe.test.ts src/lib/voxide/client.test.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

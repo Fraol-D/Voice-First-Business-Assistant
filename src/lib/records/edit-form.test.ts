@@ -303,4 +303,191 @@ test("record display helpers extract primary label, secondary detail, quantity, 
   assert.equal(formatRecordQuantity(adjRecord), "+5");
   assert.equal(extractRecordAmount(adjRecord), null);
   assert.equal(extractRecordDate(adjRecord), "2026-10-07");
+
+  const repaymentRecord: EventRecord = {
+    id: "evt_3",
+    event_type: "debt_payment",
+    data: {
+      customer: "Abebe",
+      amount: 400,
+      currency: "ETB",
+      note: "for shirts",
+      date: "2026-10-09",
+    },
+    created_at: "2026-10-09T11:00:00Z",
+  };
+  assert.equal(formatRecordPrimaryLabel(repaymentRecord), "Abebe");
+  assert.deepEqual(extractRecordSecondaryDetail(repaymentRecord), {
+    kind: "note",
+    value: "for shirts",
+  });
+  assert.deepEqual(extractRecordAmount(repaymentRecord), {
+    amount: 400,
+    currency: "ETB",
+  });
+  assert.equal(extractRecordDate(repaymentRecord), "2026-10-09");
+});
+
+test("validateAndBuildEventData validates sale paid_amount credit rules and debt_payment edits", () => {
+  // Credit sale with valid paid_amount and customer
+  const creditSale = validateAndBuildEventData(
+    "sale",
+    {
+      ...createEditFormValues("sale", {
+        item: "shirts",
+        quantity: 2,
+        amount: 1000,
+        currency: "ETB",
+        customer: "Abebe",
+        paid_amount: 600,
+      }),
+    },
+    {},
+  );
+  assert.equal(creditSale.ok, true);
+  if (creditSale.ok) {
+    assert.equal(creditSale.data.paid_amount, 600);
+    assert.equal(creditSale.data.customer, "Abebe");
+  }
+
+  // Full credit (paid_amount = 0) with customer succeeds
+  const fullCredit = validateAndBuildEventData(
+    "sale",
+    {
+      ...createEditFormValues("sale", {
+        item: "shirts",
+        quantity: 2,
+        amount: 1000,
+        currency: "ETB",
+        customer: "Abebe",
+        paid_amount: 0,
+      }),
+    },
+    {},
+  );
+  assert.equal(fullCredit.ok, true);
+  if (fullCredit.ok) {
+    assert.equal(fullCredit.data.paid_amount, 0);
+  }
+
+  // Owed > 0 without customer fails on customer
+  const missingCustomer = validateAndBuildEventData(
+    "sale",
+    {
+      ...createEditFormValues("sale", {
+        item: "shirts",
+        quantity: 2,
+        amount: 1000,
+        currency: "ETB",
+      }),
+      paid_amount: "600",
+      customer: "   ",
+    },
+    {},
+  );
+  assert.equal(missingCustomer.ok, false);
+  if (!missingCustomer.ok) {
+    assert.equal(missingCustomer.error.field, "customer");
+    assert.equal(
+      missingCustomer.error.messageKey,
+      "records.validation.customerRequiredForCredit",
+    );
+  }
+
+  // Negative paid_amount fails on paid_amount
+  const negativePaid = validateAndBuildEventData(
+    "sale",
+    {
+      ...createEditFormValues("sale", {
+        item: "shirts",
+        quantity: 2,
+        amount: 1000,
+        currency: "ETB",
+        customer: "Abebe",
+      }),
+      paid_amount: "-10",
+    },
+    {},
+  );
+  assert.equal(negativePaid.ok, false);
+  if (!negativePaid.ok) assert.equal(negativePaid.error.field, "paid_amount");
+
+  // paid_amount > amount fails on paid_amount
+  const overPaid = validateAndBuildEventData(
+    "sale",
+    {
+      ...createEditFormValues("sale", {
+        item: "shirts",
+        quantity: 2,
+        amount: 1000,
+        currency: "ETB",
+        customer: "Abebe",
+      }),
+      paid_amount: "1200",
+    },
+    {},
+  );
+  assert.equal(overPaid.ok, false);
+  if (!overPaid.ok) assert.equal(overPaid.error.field, "paid_amount");
+
+  // Blank paid_amount clears previous paid_amount (back to fully paid)
+  const clearedPaid = validateAndBuildEventData(
+    "sale",
+    {
+      ...createEditFormValues("sale", {
+        item: "shirts",
+        quantity: 2,
+        amount: 1000,
+        currency: "ETB",
+        paid_amount: 600,
+        customer: "Abebe",
+      }),
+      paid_amount: "",
+    },
+    { paid_amount: 600 },
+  );
+  assert.equal(clearedPaid.ok, true);
+  if (clearedPaid.ok) {
+    assert.equal("paid_amount" in clearedPaid.data, false);
+  }
+
+  // debt_payment valid edit with note and date
+  const repayValues = createEditFormValues("debt_payment", {
+    customer: "Abebe",
+    amount: 400,
+    currency: "etb",
+    note: "partial settlement",
+    date: "2026-10-09",
+  });
+  assert.equal(repayValues.customer, "Abebe");
+  assert.equal(repayValues.note, "partial settlement");
+
+  const builtRepay = validateAndBuildEventData("debt_payment", repayValues, {});
+  assert.equal(builtRepay.ok, true);
+  if (builtRepay.ok) {
+    assert.deepEqual(builtRepay.data, {
+      customer: "Abebe",
+      amount: 400,
+      currency: "ETB",
+      note: "partial settlement",
+      date: "2026-10-09",
+    });
+  }
+
+  // debt_payment rejects empty customer or non-positive amount
+  const noCustRepay = validateAndBuildEventData(
+    "debt_payment",
+    { ...repayValues, customer: "  " },
+    {},
+  );
+  assert.equal(noCustRepay.ok, false);
+  if (!noCustRepay.ok) assert.equal(noCustRepay.error.field, "customer");
+
+  const zeroAmtRepay = validateAndBuildEventData(
+    "debt_payment",
+    { ...repayValues, amount: "0" },
+    {},
+  );
+  assert.equal(zeroAmtRepay.ok, false);
+  if (!zeroAmtRepay.ok) assert.equal(zeroAmtRepay.error.field, "amount");
 });
