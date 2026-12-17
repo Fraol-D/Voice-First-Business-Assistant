@@ -111,7 +111,7 @@ export type FeedItem =
   | {
       id: string;
       kind: "assistant-sale-expense";
-      type: "sale" | "expense" | "debt_payment";
+      type: "sale" | "sale_return" | "expense" | "debt_payment";
       headline: string;
       subtitle?: string;
       creditSummary?: string | null;
@@ -167,7 +167,7 @@ type PendingEvent = {
   idempotencyKey: string;
   summary: string;
   headline: string;
-  card: "sale" | "expense" | "debt_payment" | "note";
+  card: "sale" | "sale_return" | "expense" | "debt_payment" | "note";
   source?: "text" | "manual";
   isQuestion?: boolean;
 };
@@ -201,7 +201,11 @@ function pendingEventFromInterpretation(
 ): PendingEvent | null {
   const currency = textValue(data, "currency")?.toUpperCase() ?? "ETB";
 
-  if (eventType === "sale" || eventType === "purchase") {
+  if (
+    eventType === "sale" ||
+    eventType === "purchase" ||
+    eventType === "sale_return"
+  ) {
     if (!isTextEventReady(eventType, data)) return null;
 
     const item = textValue(data, "item") ?? "";
@@ -216,8 +220,15 @@ function pendingEventFromInterpretation(
       headline:
         eventType === "sale"
           ? t("cards.saleHeadline", { quantity, item, amount: formatted })
-          : t("cards.purchaseHeadline", { quantity, item, amount: formatted }),
-      card: eventType === "sale" ? "sale" : "note",
+          : eventType === "sale_return"
+            ? t("cards.saleReturnHeadline", { quantity, item, amount: formatted })
+            : t("cards.purchaseHeadline", { quantity, item, amount: formatted }),
+      card:
+        eventType === "sale"
+          ? "sale"
+          : eventType === "sale_return"
+            ? "sale_return"
+            : "note",
       source: "text",
       isQuestion: true,
     };
@@ -919,7 +930,8 @@ export function AssistantWorkspace() {
 
     if (
       manualEventType === "sale" ||
-      manualEventType === "purchase"
+      manualEventType === "purchase" ||
+      manualEventType === "sale_return"
     ) {
       const item = manualItem.trim();
 
@@ -973,6 +985,30 @@ export function AssistantWorkspace() {
           summary: formatSalePurchaseConfirmation("sale", data, t),
           headline: t("cards.saleHeadline", { quantity, item, amount: formatAmount(amount, "ETB") }),
           card: "sale",
+          source: "manual",
+          isQuestion: true,
+        };
+      }
+
+      if (manualEventType === "sale_return") {
+        const customer = manualCustomer.trim();
+        if (customer) data.customer = customer;
+
+        return {
+          request: {
+            business_id: MVP_BUSINESS_ID,
+            language: locale,
+            event_type: "sale_return",
+            data,
+          },
+          idempotencyKey: generateIdempotencyKey(),
+          summary: formatSalePurchaseConfirmation("sale_return", data, t),
+          headline: t("cards.saleReturnHeadline", {
+            quantity,
+            item,
+            amount: formatAmount(amount, "ETB"),
+          }),
+          card: "sale_return",
           source: "manual",
           isQuestion: true,
         };
@@ -2464,6 +2500,9 @@ export function AssistantWorkspace() {
                     className="w-full min-h-[44px] rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5 text-base sm:text-sm text-foreground outline-none focus:border-accent"
                   >
                     <option value="sale">{t("manualModal.types.sale")}</option>
+                    <option value="sale_return">
+                      {t("manualModal.types.sale_return")}
+                    </option>
                     <option value="expense">{t("manualModal.types.expense")}</option>
                     <option value="purchase">{t("manualModal.types.purchase")}</option>
                     <option value="inventory_adjustment">
@@ -2522,6 +2561,7 @@ export function AssistantWorkspace() {
                 ) : null}
 
                 {manualEventType === "sale" ||
+                manualEventType === "sale_return" ||
                 manualEventType === "purchase" ||
                 manualEventType === "inventory_adjustment" ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2554,6 +2594,7 @@ export function AssistantWorkspace() {
                       <input
                         id="manual-quantity"
                         type="number"
+                        step="any"
                         value={manualQuantity}
                         onChange={(e) =>
                           setManualQuantity(e.target.value)
@@ -2581,6 +2622,7 @@ export function AssistantWorkspace() {
                     <input
                       id="manual-amount"
                       type="number"
+                      step="any"
                       value={manualAmount}
                       onChange={(e) =>
                         setManualAmount(e.target.value)
@@ -2628,6 +2670,7 @@ export function AssistantWorkspace() {
                 ) : null}
 
                 {manualEventType === "sale" ||
+                manualEventType === "sale_return" ||
                 manualEventType === "customer_debt" ||
                 manualEventType === "debt_payment" ? (
                   <div>
@@ -2636,6 +2679,9 @@ export function AssistantWorkspace() {
                       htmlFor="manual-customer"
                     >
                       {(() => {
+                        if (manualEventType === "sale_return") {
+                          return t("manualModal.customerOptional");
+                        }
                         if (manualEventType !== "sale") {
                           return t("manualModal.customer");
                         }

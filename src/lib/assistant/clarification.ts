@@ -102,18 +102,28 @@ export function isTextEventReady(
   eventType: EventType,
   data: InterpretationEventData,
 ): boolean {
-  if (eventType === "sale" || eventType === "purchase") {
+  if (
+    eventType === "sale" ||
+    eventType === "purchase" ||
+    eventType === "sale_return"
+  ) {
+    const quantity = numberField(data, "quantity");
+    const amount = numberField(data, "amount");
     return (
       textField(data, "item") !== null &&
-      numberField(data, "quantity") !== null &&
-      numberField(data, "amount") !== null
+      quantity !== null &&
+      quantity > 0 &&
+      amount !== null &&
+      amount > 0
     );
   }
 
   if (eventType === "expense") {
+    const amount = numberField(data, "amount");
     return (
       textField(data, "description") !== null &&
-      numberField(data, "amount") !== null
+      amount !== null &&
+      amount > 0
     );
   }
 
@@ -131,9 +141,11 @@ export function isTextEventReady(
     );
   }
 
+  const amount = numberField(data, "amount");
   return (
     textField(data, "customer") !== null &&
-    numberField(data, "amount") !== null &&
+    amount !== null &&
+    amount > 0 &&
     textField(data, "direction") !== null
   );
 }
@@ -603,6 +615,7 @@ export function extractEventItemName(
 ): string | null {
   if (
     request.event_type !== "sale" &&
+    request.event_type !== "sale_return" &&
     request.event_type !== "purchase" &&
     request.event_type !== "inventory_adjustment"
   ) {
@@ -880,10 +893,12 @@ export function buildTextEventRequest(
   const requestData: InterpretationEventData = { ...data };
   if (eventType !== "inventory_adjustment") {
     const currency = requestData.currency;
+    const trimmedCurrency =
+      typeof currency === "string" ? currency.trim() : "";
     requestData.currency =
-      typeof currency === "string" && currency.trim()
-        ? currency.trim().toUpperCase()
-        : "ETB";
+      !trimmedCurrency || /^(?:birr|ብር)$/i.test(trimmedCurrency)
+        ? "ETB"
+        : trimmedCurrency.toUpperCase();
   }
 
   return {

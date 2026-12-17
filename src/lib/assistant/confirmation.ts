@@ -1,6 +1,6 @@
 import { formatAmount } from "@/lib/format";
 
-export type SalePurchaseEventType = "sale" | "purchase";
+export type SalePurchaseEventType = "sale" | "purchase" | "sale_return";
 
 export type ConfirmationTranslateFn = (
   key: string,
@@ -130,7 +130,9 @@ export function formatSalePurchaseConfirmation(
   const prefix =
     eventType === "sale"
       ? "manualModal.confirmSale"
-      : "manualModal.confirmPurchase";
+      : eventType === "sale_return"
+        ? "manualModal.confirmSaleReturn"
+        : "manualModal.confirmPurchase";
 
   if (subject !== null && formattedPrice !== null) {
     return t(

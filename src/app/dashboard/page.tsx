@@ -110,6 +110,12 @@ function getEventTypeBadge(type: string): { label: string; className: string } {
         label: "Sale",
         className: "bg-success/15 text-success border-success/20",
       };
+    case "sale_return":
+      return {
+        label: "Return / Refund",
+        className:
+          "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/20",
+      };
     case "expense":
       return {
         label: "Expense",

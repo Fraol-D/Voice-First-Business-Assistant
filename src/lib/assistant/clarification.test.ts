@@ -1409,3 +1409,132 @@ test("confirmRecordedEvent forwards the staged idempotencyKey identically on ret
 
   assert.deepEqual(sentKeys, ["staged-key-1", "staged-key-1", "staged-key-2"]);
 });
+
+test("isTextEventReady and buildTextEventRequest support sale_return and reject zero/non-positive quantities", () => {
+  // Valid sale_return with decimal price and missing currency defaults to ETB
+  assert.equal(
+    isTextEventReady("sale_return", {
+      item: "cotton shirts",
+      quantity: 2,
+      amount: 450.5,
+      customer: "Hana",
+    }),
+    true,
+  );
+  const returnReq = buildTextEventRequest(
+    "sale_return",
+    {
+      item: "cotton shirts",
+      quantity: 2,
+      amount: 450.5,
+      customer: "Hana",
+    },
+    "en",
+    "business_123",
+  );
+  assert.deepEqual(returnReq, {
+    business_id: "business_123",
+    language: "en",
+    event_type: "sale_return",
+    data: {
+      item: "cotton shirts",
+      quantity: 2,
+      amount: 450.5,
+      customer: "Hana",
+      currency: "ETB",
+    },
+  });
+  assert.equal(extractEventItemName(returnReq), "cotton shirts");
+
+  // sale_return rejects missing item, non-positive quantity, or non-positive amount
+  assert.equal(
+    isTextEventReady("sale_return", { item: "   ", quantity: 1, amount: 100 }),
+    false,
+  );
+  assert.equal(
+    isTextEventReady("sale_return", { item: "shirts", quantity: 0, amount: 100 }),
+    false,
+  );
+  assert.equal(
+    isTextEventReady("sale_return", { item: "shirts", quantity: -1, amount: 100 }),
+    false,
+  );
+  assert.equal(
+    isTextEventReady("sale_return", { item: "shirts", quantity: 1, amount: 0 }),
+    false,
+  );
+  assert.equal(
+    isTextEventReady("sale_return", { item: "shirts", quantity: 1, amount: -50 }),
+    false,
+  );
+
+  // Zero-quantity rejection for sale, purchase, sale_return, and inventory_adjustment
+  for (const type of ["sale", "purchase", "sale_return"] as const) {
+    assert.equal(
+      isTextEventReady(type, { item: "shoes", quantity: 0, amount: 500 }),
+      false,
+      `Expected ${type} with quantity=0 to be rejected`,
+    );
+    assert.equal(
+      isTextEventReady(type, { item: "shoes", quantity: -2, amount: 500 }),
+      false,
+      `Expected ${type} with quantity=-2 to be rejected`,
+    );
+    assert.equal(
+      isTextEventReady(type, { item: "shoes", quantity: 1, amount: 0 }),
+      false,
+      `Expected ${type} with amount=0 to be rejected`,
+    );
+    assert.equal(
+      isTextEventReady(type, { item: "shoes", quantity: 1.5, amount: 125.75 }),
+      true,
+      `Expected ${type} with positive decimal quantity/amount to be ready`,
+    );
+  }
+
+  assert.equal(
+    isTextEventReady("inventory_adjustment", { item: "shoes", quantity: 0 }),
+    false,
+  );
+  assert.equal(
+    isTextEventReady("inventory_adjustment", { item: "shoes", quantity: -2 }),
+    true,
+  );
+  assert.equal(
+    isTextEventReady("inventory_adjustment", { item: "shoes", quantity: 3 }),
+    true,
+  );
+});
+
+test("formatAmount and form inputs handle decimal prices and default missing currency to ETB", () => {
+  assert.equal(formatAmount(12.5), "12.50 ETB");
+  assert.equal(formatAmount(12.5, ""), "12.50 ETB");
+  assert.equal(formatAmount(12.5, null), "12.50 ETB");
+  assert.equal(formatAmount(19.99), "19.99 ETB");
+  assert.equal(formatAmount("12.5"), "12.50 ETB");
+  assert.equal(formatAmount("45.75"), "45.75 ETB");
+  assert.equal(formatAmount(".50"), "0.50 ETB");
+  assert.equal(formatAmount("19.99 birr"), "19.99 ETB");
+  assert.equal(formatAmount("19.99 ብር"), "19.99 ETB");
+  assert.equal(formatAmount("1,234.56", undefined), "1,234.56 ETB");
+
+  const workspaceSource = readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../components/assistant/assistant-workspace.tsx",
+    ),
+    "utf8",
+  );
+  assert.match(workspaceSource, /id="manual-amount"[\s\S]*?step="any"/);
+  assert.match(workspaceSource, /id="manual-quantity"[\s\S]*?step="any"/);
+
+  const editModalSource = readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../components/records/record-edit-modal.tsx",
+    ),
+    "utf8",
+  );
+  assert.match(editModalSource, /id="edit-amount"[\s\S]*?step="any"/);
+  assert.match(editModalSource, /id="edit-quantity"[\s\S]*?step="any"/);
+});

@@ -178,3 +178,34 @@ test("debt_payment records filter serializes cleanly and has EN/AM filter and ba
     assert.ok(am.trim().length > 0);
   }
 });
+
+test("sale_return records filter serializes cleanly and has EN/AM filter, badge, and card labels", () => {
+  const filters = buildFiltersFromUiState({
+    typeFilter: "sale_return",
+    start: "2026-12-01",
+    end: "2026-12-31",
+    limit: 20,
+    offset: 0,
+  });
+  assert.deepEqual(filters, {
+    types: ["sale_return"],
+    start: "2026-12-01",
+    end: "2026-12-31",
+    limit: 20,
+    offset: 0,
+  });
+  assert.equal(
+    buildEventsQueryString({ types: ["sale", "sale_return"] }),
+    "?types=sale%2Csale_return",
+  );
+
+  for (const key of [
+    "records.filters.sale_return",
+    "records.badges.sale_return",
+    "manualModal.types.sale_return",
+    "cards.saleReturnRecorded",
+  ]) {
+    assert.equal(formatTranslation(key, undefined, "en"), "Return / Refund");
+    assert.equal(formatTranslation(key, undefined, "am"), "ተመላሽ");
+  }
+});

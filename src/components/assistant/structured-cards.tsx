@@ -10,7 +10,7 @@ import {
 import type { UndoStatus } from "@/lib/records/undo";
 
 export interface SaleExpenseCardProps {
-  type?: "sale" | "expense" | "debt_payment";
+  type?: "sale" | "sale_return" | "expense" | "debt_payment";
   headline: string; // e.g. "3 shirts · ETB 900" or "Transport · ETB 400"
   timestamp?: string;
   subtitle?: string;
@@ -32,6 +32,7 @@ export function SaleExpenseCard({
 }: SaleExpenseCardProps) {
   const { t } = useTranslation();
   const isSale = type === "sale";
+  const isSaleReturn = type === "sale_return";
   const isDebtPayment = type === "debt_payment";
   const resolvedTimestamp = timestamp ?? t("common.justNow");
   const isUndone = undoStatus === "undone";
@@ -47,9 +48,11 @@ export function SaleExpenseCard({
                 ? "badge-expense"
                 : isSale
                   ? "badge-sale"
-                  : isDebtPayment
-                    ? "badge-inventory"
-                    : "badge-expense"
+                  : isSaleReturn
+                    ? "badge-clarification"
+                    : isDebtPayment
+                      ? "badge-inventory"
+                      : "badge-expense"
             }`}
           >
             {isSale && !isUndone && (
@@ -60,9 +63,11 @@ export function SaleExpenseCard({
             )}
             {isSale
               ? t("cards.saleRecorded")
-              : isDebtPayment
-                ? t("cards.debtPaymentRecorded")
-                : t("cards.expenseRecorded")}
+              : isSaleReturn
+                ? t("cards.saleReturnRecorded")
+                : isDebtPayment
+                  ? t("cards.debtPaymentRecorded")
+                  : t("cards.expenseRecorded")}
           </span>
           {isUndone ? (
             <span className="inline-flex items-center rounded-full border border-border bg-surface-strong px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
@@ -90,9 +95,11 @@ export function SaleExpenseCard({
         <p className="text-xs text-muted mt-1.5 font-inter break-words">
           {isSale
             ? t("cards.salesBalanceNote")
-            : isDebtPayment
-              ? t("cards.debtPaymentRecorded")
-              : t("cards.expenseLogsNote")}
+            : isSaleReturn
+              ? t("cards.saleReturnNote")
+              : isDebtPayment
+                ? t("cards.debtPaymentRecorded")
+                : t("cards.expenseLogsNote")}
         </p>
       )}
 

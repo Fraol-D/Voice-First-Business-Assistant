@@ -351,3 +351,79 @@ test("assistant workspace never claims saved before createEvent succeeds, guards
   assert.match(modalSrc, /extractExplicitDate\(pendingEvent\.request\.data\)/);
   assert.equal(modalSrc.includes("Record this?"), false);
 });
+
+test("formats sale_return confirmations cleanly in EN and AM including decimal prices", () => {
+  const tEn = makeT("en");
+  const tAm = makeT("am");
+
+  assert.equal(
+    formatSalePurchaseConfirmation(
+      "sale_return",
+      { item: "shirts", quantity: 2, amount: 450.5, currency: "ETB" },
+      tEn,
+    ),
+    "Did a customer return 2 shirts for a refund of 450.50 ETB total?",
+  );
+
+  assert.equal(
+    formatSalePurchaseConfirmation(
+      "sale_return",
+      {
+        item: "shirts",
+        quantity: 2,
+        amount: 225.25,
+        currency: "ETB",
+        amount_scope: "each",
+      },
+      tEn,
+    ),
+    "Did a customer return 2 shirts for a refund of 225.25 ETB each?",
+  );
+
+  assert.equal(
+    formatSalePurchaseConfirmation(
+      "sale_return",
+      { item: "shirts", quantity: 2 },
+      tEn,
+    ),
+    "Did a customer return 2 shirts?",
+  );
+
+  assert.equal(
+    formatSalePurchaseConfirmation(
+      "sale_return",
+      { amount: 450, currency: "ETB" },
+      tEn,
+    ),
+    "Did you issue a return refund of 450 ETB total?",
+  );
+
+  assert.equal(
+    formatSalePurchaseConfirmation("sale_return", {}, tEn),
+    "Did you record this return / refund?",
+  );
+
+  const amTotal = formatSalePurchaseConfirmation(
+    "sale_return",
+    { item: "shirts", quantity: 2, amount: 450.5, currency: "ETB" },
+    tAm,
+  );
+  const amEach = formatSalePurchaseConfirmation(
+    "sale_return",
+    {
+      item: "shirts",
+      quantity: 2,
+      amount: 225.25,
+      currency: "ETB",
+      amount_scope: "each",
+    },
+    tAm,
+  );
+  for (const sentence of [amTotal, amEach]) {
+    assert.equal(sentence.includes("manualModal."), false, sentence);
+    assert.equal(sentence.includes("{"), false, sentence);
+    assert.match(sentence, /2 shirts/);
+  }
+  assert.match(amTotal, /450\.50 ETB/);
+  assert.notEqual(amTotal, amEach);
+});
