@@ -7,12 +7,19 @@ import { AssistantVoiceControl } from "@/components/voxide/assistant-voice-contr
 import { SaleExpenseCard, ClarificationCard } from "./structured-cards";
 import {
   createEvent,
+  deleteEvent,
   generateIdempotencyKey,
   getDashboardSummary,
   healthCheck,
   interpretText,
   queryBusiness,
 } from "@/lib/api/client";
+import {
+  createUndoExecutor,
+  INITIAL_UNDO_STATE,
+  removeRecentItem,
+  type UndoState,
+} from "@/lib/records/undo";
 import type {
   CreateEventRequest,
   EventType,
@@ -61,6 +68,10 @@ export type FeedItem =
       headline: string;
       subtitle?: string;
       timestamp: string;
+      eventId?: string;
+      recordedItem?: string | null;
+      addedRecentItem?: string | null;
+      undoState?: UndoState;
     }
   | {
       id: string;
@@ -71,6 +82,10 @@ export type FeedItem =
       timestamp: string;
       queryType?: string;
       result?: unknown;
+      eventId?: string;
+      recordedItem?: string | null;
+      addedRecentItem?: string | null;
+      undoState?: UndoState;
     }
   | {
       id: string;
@@ -269,6 +284,14 @@ export function AssistantWorkspace() {
   const confirmedEventRef = useRef<PendingEvent | null>(null);
   const knownItemsRef = useRef<string[]>([]);
   const recentItemsRef = useRef<string[]>([]);
+  const feedItemsRef = useRef<FeedItem[]>([]);
+  const undoExecutorRef = useRef<ReturnType<typeof createUndoExecutor> | null>(
+    null,
+  );
+
+  useEffect(() => {
+    feedItemsRef.current = feedItems;
+  }, [feedItems]);
 
   useEffect(() => {
     let active = true;
@@ -911,8 +934,16 @@ export function AssistantWorkspace() {
       }
 
       confirmedEventRef.current = pendingEvent;
+      const recordedEventId = result.data.event.id;
       const recordedItem = extractEventItemName(pendingEvent.request);
+      let addedRecentItem: string | null = null;
       if (recordedItem) {
+        const alreadyRecent = recentItemsRef.current.some(
+          (entry) => entry.trim().toLowerCase() === recordedItem.toLowerCase(),
+        );
+        if (!alreadyRecent) {
+          addedRecentItem = recordedItem;
+        }
         recentItemsRef.current = recordRecentItem(
           recentItemsRef.current,
           recordedItem,
@@ -930,6 +961,10 @@ export function AssistantWorkspace() {
           tone: "answer",
           text: result.data.message,
           timestamp: t("common.justNow"),
+          eventId: recordedEventId,
+          recordedItem,
+          addedRecentItem,
+          undoState: INITIAL_UNDO_STATE,
         });
       } else {
         pushFeed({
@@ -939,6 +974,10 @@ export function AssistantWorkspace() {
           headline: pendingEvent.headline,
           subtitle: result.data.message,
           timestamp: t("common.justNow"),
+          eventId: recordedEventId,
+          recordedItem,
+          addedRecentItem,
+          undoState: INITIAL_UNDO_STATE,
         });
       }
 
@@ -970,6 +1009,48 @@ export function AssistantWorkspace() {
     setIsManualModalOpen(false);
     setPendingEvent(null);
     setFormError(null);
+  }
+
+  async function handleUndoRecordedEvent(
+    feedItemId: string,
+    eventId: string,
+    addedRecentItem?: string | null,
+  ) {
+    if (!undoExecutorRef.current) {
+      undoExecutorRef.current = createUndoExecutor((id) => deleteEvent(id));
+    }
+    const executor = undoExecutorRef.current;
+
+    const outcome = await executor.execute(eventId, (nextState) => {
+      setFeedItems((prev) =>
+        prev.map((entry) =>
+          entry.id === feedItemId &&
+          (entry.kind === "assistant-sale-expense" ||
+            entry.kind === "assistant-note")
+            ? { ...entry, undoState: nextState }
+            : entry,
+        ),
+      );
+    });
+
+    if (outcome.executed && outcome.state.status === "undone" && addedRecentItem) {
+      const targetKey = addedRecentItem.trim().toLowerCase();
+      const stillActiveInFeed = feedItemsRef.current.some(
+        (entry) =>
+          entry.id !== feedItemId &&
+          (entry.kind === "assistant-sale-expense" ||
+            entry.kind === "assistant-note") &&
+          Boolean(entry.eventId) &&
+          entry.undoState?.status !== "undone" &&
+          entry.recordedItem?.trim().toLowerCase() === targetKey,
+      );
+      if (!stillActiveInFeed) {
+        recentItemsRef.current = removeRecentItem(
+          recentItemsRef.current,
+          addedRecentItem,
+        );
+      }
+    }
   }
 
   const hasInputText = inputText.trim().length > 0;
@@ -1149,6 +1230,7 @@ export function AssistantWorkspace() {
             }
 
             if (item.kind === "assistant-sale-expense") {
+              const itemEventId = item.eventId;
               return (
                 <div
                   key={item.id}
@@ -1159,36 +1241,115 @@ export function AssistantWorkspace() {
                     headline={item.headline}
                     subtitle={item.subtitle}
                     timestamp={item.timestamp}
+                    undoStatus={item.undoState?.status}
+                    undoError={item.undoState?.error}
+                    onUndo={
+                      itemEventId
+                        ? () =>
+                            void handleUndoRecordedEvent(
+                              item.id,
+                              itemEventId,
+                              item.addedRecentItem,
+                            )
+                        : undefined
+                    }
                   />
                 </div>
               );
             }
 
             if (item.kind === "assistant-note") {
+              const itemEventId = item.eventId;
+              const isUndone = item.undoState?.status === "undone";
+              const isUndoing = item.undoState?.status === "undoing";
+
               return (
                 <div
                   key={item.id}
                   className="flex flex-col gap-2 max-w-[95%] sm:max-w-[85%] animate-enter-up"
                 >
-                  <div className="assistant-card w-full">
+                  <div
+                    className={`assistant-card w-full ${
+                      isUndone ? "opacity-75" : ""
+                    }`}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 mb-2">
-                      <span
-                        className={`assistant-card-badge shrink-0 ${
-                          item.tone === "error"
-                            ? "badge-clarification"
-                            : "badge-inventory"
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`assistant-card-badge shrink-0 ${
+                            item.tone === "error"
+                              ? "badge-clarification"
+                              : "badge-inventory"
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                        {isUndone ? (
+                          <span className="inline-flex items-center rounded-full border border-border bg-surface-strong px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                            {t("records.undo.undoneBadge")}
+                          </span>
+                        ) : null}
+                      </div>
                       <span className="card-timestamp shrink-0">
                         {item.timestamp}
                       </span>
                     </div>
 
-                    <p className="text-sm sm:text-base text-foreground font-inter leading-relaxed break-words">
+                    <p
+                      className={`text-sm sm:text-base font-inter leading-relaxed break-words ${
+                        isUndone
+                          ? "line-through text-muted"
+                          : "text-foreground"
+                      }`}
+                    >
                       {item.text}
                     </p>
+
+                    {isUndone ? (
+                      <p className="text-xs text-muted mt-1.5 font-inter">
+                        {t("records.undo.undoneNote")}
+                      </p>
+                    ) : null}
+
+                    {itemEventId && !isUndone ? (
+                      <div className="mt-3 pt-2.5 border-t border-border/70 flex flex-wrap items-center justify-between gap-2">
+                        {item.undoState?.error ? (
+                          <p
+                            className="text-xs text-error font-inter break-words"
+                            role="alert"
+                          >
+                            {item.undoState.error}
+                          </p>
+                        ) : (
+                          <span />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleUndoRecordedEvent(
+                              item.id,
+                              itemEventId,
+                              item.addedRecentItem,
+                            )
+                          }
+                          disabled={isUndoing}
+                          aria-busy={isUndoing}
+                          className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3.5 py-1 text-xs font-medium text-muted hover:border-border-strong hover:text-foreground transition-colors active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {isUndoing ? (
+                            <>
+                              <span
+                                className="inline-block size-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent"
+                                aria-hidden="true"
+                              />
+                              <span>{t("records.undo.undoing")}</span>
+                            </>
+                          ) : (
+                            t("records.undo.button")
+                          )}
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               );

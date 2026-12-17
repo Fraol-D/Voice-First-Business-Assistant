@@ -284,5 +284,100 @@
       "network": "Couldn't reach the transcription service. Check your connection or type your message.",
       "failed": "Voice transcription failed. Please type your message instead."
     }
+  },
+  "records": {
+    "title": "Business Records",
+    "subtitle": "Browse, filter, edit, or delete recorded transactions.",
+    "manageRecords": "Manage records",
+    "filters": {
+      "type": "Type",
+      "all": "All",
+      "sale": "Sales",
+      "purchase": "Purchases",
+      "expense": "Expenses",
+      "customer_debt": "Debts",
+      "inventory_adjustment": "Inventory adjustments",
+      "startDate": "Start date",
+      "endDate": "End date",
+      "clear": "Clear filters"
+    },
+    "columns": {
+      "type": "Type",
+      "details": "Item / Details",
+      "quantity": "Qty",
+      "amount": "Amount",
+      "date": "Date",
+      "actions": "Actions"
+    },
+    "badges": {
+      "sale": "Sale",
+      "purchase": "Purchase",
+      "expense": "Expense",
+      "customer_debt": "Debt",
+      "inventory_adjustment": "Adjustment"
+    },
+    "details": {
+      "customer": "Customer: {value}",
+      "supplier": "Supplier: {value}",
+      "category": "Category: {value}",
+      "reason": "Reason: {value}"
+    },
+    "actions": {
+      "edit": "Edit",
+      "delete": "Delete",
+      "retry": "Retry",
+      "previous": "Previous",
+      "next": "Next"
+    },
+    "pagination": {
+      "summary": "{start}–{end} of {total}",
+      "empty": "0 of 0"
+    },
+    "empty": {
+      "title": "No records found",
+      "subtitle": "Transactions recorded in Assistant will appear here so you can review, edit, or delete them.",
+      "filteredSubtitle": "No records match the selected type or date range."
+    },
+    "error": {
+      "loadFailed": "Unable to load records. Please try again."
+    },
+    "editModal": {
+      "badge": "Edit Record",
+      "title": "Update {type}",
+      "close": "Close edit dialog",
+      "currency": "Currency (3-letter code)",
+      "currencyPlaceholder": "e.g. ETB",
+      "amount": "Amount",
+      "date": "Date",
+      "save": "Save changes",
+      "saving": "Saving…",
+      "cancel": "Cancel"
+    },
+    "deleteDialog": {
+      "badge": "Delete Record",
+      "title": "Delete this record?",
+      "description": "This will remove the record from your books and recalculate your dashboard figures.",
+      "confirm": "Delete record",
+      "deleting": "Deleting…",
+      "cancel": "Cancel"
+    },
+    "validation": {
+      "invalidCurrency": "Currency must be a 3-letter code (e.g. ETB, USD).",
+      "invalidDate": "Date must be a valid YYYY-MM-DD date.",
+      "invalidStart": "Start date must be a valid date.",
+      "invalidEnd": "End date must be a valid date.",
+      "startAfterEnd": "Start date must be on or before end date."
+    },
+    "undo": {
+      "button": "Undo",
+      "undoing": "Undoing…",
+      "undoneBadge": "Undone",
+      "undoneNote": "This record was removed.",
+      "errorFallback": "Could not undo this record. Please try again."
+    },
+    "feedback": {
+      "updated": "Record updated.",
+      "deleted": "Record deleted."
+    }
   }
 }
