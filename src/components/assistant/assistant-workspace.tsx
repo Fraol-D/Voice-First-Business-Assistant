@@ -7,6 +7,8 @@ import { AssistantVoiceControl } from "@/components/voxide/assistant-voice-contr
 import { SaleExpenseCard, ClarificationCard } from "./structured-cards";
 import {
   createEvent,
+  generateIdempotencyKey,
+  getDashboardSummary,
   healthCheck,
   interpretText,
   queryBusiness,
@@ -20,11 +22,15 @@ import {
   buildTextEventRequest,
   CANCELLED_BADGE_KEY,
   confirmRecordedEvent,
+  extractDashboardInventoryItems,
+  extractEventItemName,
   isInformationalReply,
   isTextEventReady,
+  mergeKnownItems,
   prepareInterpretationRequest,
   QUERY_ANSWER_BADGE_KEY,
   RECORDED_EVENT_BADGE_KEY,
+  recordRecentItem,
   resolveAssistantTurn,
   resolveClarificationOptions,
   type PendingClarification,
@@ -80,6 +86,7 @@ const INPUT_CLASS =
 
 type PendingEvent = {
   request: CreateEventRequest;
+  idempotencyKey: string;
   summary: string;
   headline: string;
   card: "sale" | "expense" | "note";
@@ -126,6 +133,7 @@ function pendingEventFromInterpretation(
 
     return {
       request: buildTextEventRequest(eventType, data, locale, MVP_BUSINESS_ID),
+      idempotencyKey: generateIdempotencyKey(),
       summary: formatSalePurchaseConfirmation(eventType, data, t),
       headline:
         eventType === "sale"
@@ -146,6 +154,7 @@ function pendingEventFromInterpretation(
 
     return {
       request: buildTextEventRequest(eventType, data, locale, MVP_BUSINESS_ID),
+      idempotencyKey: generateIdempotencyKey(),
       summary: t("cards.expenseSummary", { description, amount: formatted }),
       headline: t("cards.expenseHeadline", { description, amount: formatted }),
       card: "expense",
@@ -162,6 +171,7 @@ function pendingEventFromInterpretation(
 
     return {
       request: buildTextEventRequest(eventType, data, locale, MVP_BUSINESS_ID),
+      idempotencyKey: generateIdempotencyKey(),
       summary: t("cards.inventorySummary", { quantity, item, reason }),
       headline: t("cards.inventoryHeadline", { quantity, item }),
       card: "note",
@@ -182,6 +192,7 @@ function pendingEventFromInterpretation(
 
   return {
     request: buildTextEventRequest(eventType, data, locale, MVP_BUSINESS_ID),
+    idempotencyKey: generateIdempotencyKey(),
     summary: t("cards.debtSummary", { customer, amount: formatted, direction: directionLabel }),
     headline: t("cards.debtHeadline", { customer, amount: formatted }),
     card: "note",
@@ -256,6 +267,29 @@ export function AssistantWorkspace() {
   const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
   const confirmedEventRef = useRef<PendingEvent | null>(null);
+  const knownItemsRef = useRef<string[]>([]);
+  const recentItemsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    getDashboardSummary()
+      .then((res) => {
+        if (!active || !res.ok) return;
+        const inventoryItems = extractDashboardInventoryItems(res.data);
+        if (inventoryItems.length > 0) {
+          knownItemsRef.current = mergeKnownItems(
+            inventoryItems,
+            recentItemsRef.current,
+          );
+        }
+      })
+      .catch(() => {
+        // Non-blocking best-effort inventory seed for /interpret context.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.visualViewport) return;
@@ -368,6 +402,10 @@ export function AssistantWorkspace() {
       const prepared = prepareInterpretationRequest(
         pendingClarification,
         trimmed,
+        {
+          knownItems: knownItemsRef.current,
+          recentItems: recentItemsRef.current,
+        },
       );
 
       if (prepared.cancelledPending) {
@@ -652,6 +690,7 @@ export function AssistantWorkspace() {
             event_type: "sale",
             data,
           },
+          idempotencyKey: generateIdempotencyKey(),
           summary: formatSalePurchaseConfirmation("sale", data, t),
           headline: t("cards.saleHeadline", { quantity, item, amount: formatAmount(amount, "ETB") }),
           card: "sale",
@@ -671,6 +710,7 @@ export function AssistantWorkspace() {
           event_type: "purchase",
           data,
         },
+        idempotencyKey: generateIdempotencyKey(),
         summary: formatSalePurchaseConfirmation("purchase", data, t),
         headline: t("cards.purchaseHeadline", { quantity, item, amount: formatAmount(amount, "ETB") }),
         card: "note",
@@ -707,6 +747,7 @@ export function AssistantWorkspace() {
           event_type: "expense",
           data,
         },
+        idempotencyKey: generateIdempotencyKey(),
         summary: t("cards.expenseSummary", { description, amount: formatAmount(amount, "ETB") }),
         headline: t("cards.expenseHeadline", { description, amount: formatAmount(amount, "ETB") }),
         card: "expense",
@@ -747,6 +788,7 @@ export function AssistantWorkspace() {
           event_type: "inventory_adjustment",
           data,
         },
+        idempotencyKey: generateIdempotencyKey(),
         summary: t("cards.inventorySummary", { quantity, item, reason }),
         headline: t("cards.inventoryHeadline", { quantity, item }),
         card: "note",
@@ -790,6 +832,7 @@ export function AssistantWorkspace() {
         event_type: "customer_debt",
         data,
       },
+      idempotencyKey: generateIdempotencyKey(),
       summary: t("cards.debtSummary", { customer, amount: formatAmount(amount, "ETB"), direction: directionLabel }),
       headline: t("cards.debtHeadline", { customer, amount: formatAmount(amount, "ETB") }),
       card: "note",
@@ -825,6 +868,7 @@ export function AssistantWorkspace() {
       const result = await confirmRecordedEvent(
         pendingEvent.request,
         createEvent,
+        pendingEvent.idempotencyKey,
       );
 
       if (!result.ok) {
@@ -867,6 +911,16 @@ export function AssistantWorkspace() {
       }
 
       confirmedEventRef.current = pendingEvent;
+      const recordedItem = extractEventItemName(pendingEvent.request);
+      if (recordedItem) {
+        recentItemsRef.current = recordRecentItem(
+          recentItemsRef.current,
+          recordedItem,
+        );
+        knownItemsRef.current = mergeKnownItems(knownItemsRef.current, [
+          recordedItem,
+        ]);
+      }
 
       if (pendingEvent.card === "note") {
         pushFeed({

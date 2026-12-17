@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   MAX_RECORDING_SECONDS,
   classifyRecorderError,
+  measureRecordingDurationMs,
+  monotonicNow,
   pickSupportedMimeType,
   type RecorderFailureKind,
 } from "@/lib/voice/media";
@@ -126,7 +128,7 @@ export function useVoiceRecorder({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
-  const startedAtRef = useRef(0);
+  const startedAtRef = useRef<number | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const autoStopRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const transcribeAbortRef = useRef<AbortController | null>(null);
@@ -165,6 +167,7 @@ export function useVoiceRecorder({
     streamRef.current = null;
     recorderRef.current = null;
     chunksRef.current = [];
+    startedAtRef.current = null;
   }, [clearTimers]);
 
   const cleanup = useCallback(() => {
@@ -201,7 +204,7 @@ export function useVoiceRecorder({
       try {
         result = await transcribeAudio(audio.blob, {
           mimeType: audio.mimeType,
-          durationMs: audio.durationMs,
+          durationMs: audio.durationMs > 0 ? audio.durationMs : undefined,
           signal: controller.signal,
         });
       } catch {
@@ -372,7 +375,10 @@ export function useVoiceRecorder({
       if (recorderRef.current !== recorder || sessionIdRef.current !== sessionId) {
         return;
       }
-      const durationMs = Math.max(0, Date.now() - startedAtRef.current);
+      const durationMs = measureRecordingDurationMs(
+        startedAtRef.current,
+        monotonicNow(),
+      );
       const mimeType = recorder.mimeType || preferredMime || "audio/webm";
       const blob = new Blob(chunksRef.current, { type: mimeType });
       const wasCancelled = cancelledRef.current;
@@ -427,6 +433,7 @@ export function useVoiceRecorder({
       void runTranscription(audio, sessionId);
     };
 
+    startedAtRef.current = monotonicNow();
     try {
       recorder.start();
     } catch (err) {
@@ -434,16 +441,16 @@ export function useVoiceRecorder({
       return;
     }
 
-    startedAtRef.current = Date.now();
     setState("recording");
 
     tickRef.current = setInterval(() => {
       if (!mountedRef.current) return;
+      const elapsedMs = measureRecordingDurationMs(
+        startedAtRef.current,
+        monotonicNow(),
+      );
       setElapsedSeconds(
-        Math.min(
-          effectiveMaxSeconds,
-          Math.floor((Date.now() - startedAtRef.current) / 1000),
-        ),
+        Math.min(effectiveMaxSeconds, Math.floor(elapsedMs / 1000)),
       );
     }, 250);
 

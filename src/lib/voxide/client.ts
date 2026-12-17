@@ -18,8 +18,16 @@
  * @see voxide_integration.md — SDK integration guide
  */
 
-import { VoxideClient, type VoxideAction } from "@voxide/react";
-import { createEvent, queryBusiness } from "@/lib/api/client";
+import {
+  VoxideClient,
+  type VoxideAction,
+  type VoxideActionConfig,
+} from "@voxide/react";
+import {
+  createEvent,
+  generateIdempotencyKey,
+  queryBusiness,
+} from "@/lib/api/client";
 import type { EventType } from "@/lib/api/types";
 import {
   MVP_BUSINESS_ID,
@@ -141,29 +149,24 @@ function missingFields(fields: string[], message: string) {
   };
 }
 
-/**
- * Submits a business event through the shared API client.
- * The client owns URL resolution, JSON parsing, and clarification mapping.
- */
-function submitEvent(
-  eventType: EventType,
-  data: Record<string, string | number | null>,
-) {
-  return createEvent({
-    business_id: getBusinessId(),
-    language: getLanguage(),
-    event_type: eventType,
-    data,
-  });
+function stableArgsFingerprint(args: Record<string, unknown>): string {
+  const keys = Object.keys(args).sort();
+  const normalized: Record<string, unknown> = {};
+  for (const key of keys) {
+    normalized[key] = args[key];
+  }
+  try {
+    return JSON.stringify(normalized);
+  } catch {
+    return "";
+  }
 }
 
-/** Submits a natural-language query through the shared API client. */
-function submitQuery(query: string) {
-  return queryBusiness({
-    business_id: getBusinessId(),
-    language: getLanguage(),
-    query,
-  });
+function defaultConfirmPrompt(message: string): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  return window.confirm(message);
 }
 
 function confirmationDetail(
@@ -227,42 +230,186 @@ function confirmationDetail(
   return "";
 }
 
-/**
- * SDK default confirmation only shows the action description.
- * This handler shows the values that will be recorded. `dangerous: true`
- * still turns confirmation on; this only replaces the prompt text.
- */
-function confirmRecord(
-  action: VoxideAction,
-  args: Record<string, unknown>,
-): boolean {
-  if (typeof window === "undefined") {
-    return false;
-  }
-  const detail = confirmationDetail(action.name, args);
-  const message = detail
-    ? t("voxide.confirmRecordPrompt", { detail })
-    : t("voxide.confirmActionPrompt", { action: action.description });
-  return window.confirm(message);
+export interface VoxideBindingsDeps {
+  createEventFn?: typeof createEvent;
+  queryBusinessFn?: typeof queryBusiness;
+  confirmFn?: (message: string) => boolean | Promise<boolean>;
+  generateKeyFn?: () => string;
+  getBusinessIdFn?: () => string;
+  getLanguageFn?: () => string;
 }
 
-// ---------------------------------------------------------------------------
-// Capability registration
-// ---------------------------------------------------------------------------
+type PreparedRecordEvent =
+  | {
+      ok: true;
+      eventType: EventType;
+      data: Record<string, string | number | null>;
+    }
+  | {
+      ok: false;
+      clarification: ReturnType<typeof missingFields>;
+    };
 
 /**
- * Register all six voice capabilities in a single `ai.register()` call.
- *
- * Action names, param shapes, endpoint routing, and `dangerous` flags are
- * non-negotiable and must stay aligned with the backend's event/query types.
- * See voxide_capability.md § "Non-negotiable" for the full list of constraints.
- *
- * Every `record*` action is `dangerous: true` (prompts user confirmation).
- * `queryBusiness` is `dangerous: false` (read-only, no confirmation needed).
+ * Builds the confirmation handler and six Voxide capabilities with
+ * defense-in-depth guards:
+ *   - Every record* handler requires confirmation for THAT invocation (reusing
+ *     a single-use receipt when the SDK already ran onConfirmation so the user
+ *     is never prompted twice, and prompting directly if the handler was
+ *     invoked without prior SDK confirmation).
+ *   - An in-flight lock prevents double triggers from posting twice.
+ *   - Every persisted invocation sends a unique Idempotency-Key header.
  */
-if (ai) {
-ai.onConfirmation(confirmRecord);
-ai.register({
+export function createVoxideBindings(deps: VoxideBindingsDeps = {}) {
+  const createEventFn = deps.createEventFn ?? createEvent;
+  const queryBusinessFn = deps.queryBusinessFn ?? queryBusiness;
+  const confirmFn = deps.confirmFn ?? defaultConfirmPrompt;
+  const generateKeyFn = deps.generateKeyFn ?? generateIdempotencyKey;
+  const getBusinessIdFn = deps.getBusinessIdFn ?? getBusinessId;
+  const getLanguageFn = deps.getLanguageFn ?? getLanguage;
+
+  type ConfirmationReceipt = {
+    actionName: string;
+    args: Record<string, unknown>;
+    fingerprint: string;
+  };
+
+  let sdkConfirmationReceipt: ConfirmationReceipt | null = null;
+  let recordInFlight = false;
+
+  function buildConfirmationMessage(
+    actionName: string,
+    description: string,
+    args: Record<string, unknown>,
+  ): string {
+    const detail = confirmationDetail(actionName, args);
+    return detail
+      ? t("voxide.confirmRecordPrompt", { detail })
+      : t("voxide.confirmActionPrompt", { action: description });
+  }
+
+  /**
+   * SDK default confirmation only shows the action description.
+   * This handler shows the values that will be recorded. `dangerous: true`
+   * still turns confirmation on; this only replaces the prompt text.
+   */
+  async function confirmRecord(
+    action: Pick<VoxideAction, "name" | "description">,
+    args: Record<string, unknown>,
+  ): Promise<boolean> {
+    sdkConfirmationReceipt = null;
+    if (recordInFlight) {
+      return false;
+    }
+    const message = buildConfirmationMessage(
+      action.name,
+      action.description,
+      args,
+    );
+    const approved = Boolean(await confirmFn(message));
+    if (approved) {
+      sdkConfirmationReceipt = {
+        actionName: action.name,
+        args,
+        fingerprint: stableArgsFingerprint(args),
+      };
+    }
+    return approved;
+  }
+
+  function consumeSdkConfirmation(
+    actionName: string,
+    params: Record<string, unknown>,
+  ): boolean {
+    const receipt = sdkConfirmationReceipt;
+    sdkConfirmationReceipt = null;
+    if (!receipt || receipt.actionName !== actionName) {
+      return false;
+    }
+    return (
+      receipt.args === params ||
+      receipt.fingerprint === stableArgsFingerprint(params)
+    );
+  }
+
+  /**
+   * Submits a business event through the shared API client with an
+   * invocation-scoped Idempotency-Key.
+   */
+  function submitEvent(
+    eventType: EventType,
+    data: Record<string, string | number | null>,
+    idempotencyKey: string,
+  ) {
+    return createEventFn(
+      {
+        business_id: getBusinessIdFn(),
+        language: getLanguageFn(),
+        event_type: eventType,
+        data,
+      },
+      undefined,
+      { idempotencyKey },
+    );
+  }
+
+  /** Submits a natural-language query through the shared API client. */
+  function submitQuery(query: string) {
+    return queryBusinessFn({
+      business_id: getBusinessIdFn(),
+      language: getLanguageFn(),
+      query,
+    });
+  }
+
+  async function executeConfirmedRecord(
+    actionName: string,
+    description: string,
+    params: Record<string, unknown>,
+    prepare: (input: Record<string, unknown>) => PreparedRecordEvent,
+  ) {
+    const confirmedBySdk = consumeSdkConfirmation(actionName, params);
+
+    if (recordInFlight) {
+      return {
+        ok: false as const,
+        kind: "error" as const,
+        code: "IN_FLIGHT",
+        message: "A record is already being saved. Please wait a moment.",
+      };
+    }
+
+    const prepared = prepare(params);
+    if (!prepared.ok) {
+      return prepared.clarification;
+    }
+
+    recordInFlight = true;
+    try {
+      if (!confirmedBySdk) {
+        const approved = Boolean(
+          await confirmFn(
+            buildConfirmationMessage(actionName, description, params),
+          ),
+        );
+        if (!approved) {
+          return {
+            ok: false as const,
+            kind: "error" as const,
+            code: "CANCELLED",
+            message: "Recording cancelled by user.",
+          };
+        }
+      }
+
+      const idempotencyKey = generateKeyFn();
+      return await submitEvent(prepared.eventType, prepared.data, idempotencyKey);
+    } finally {
+      recordInFlight = false;
+    }
+  }
+
+  const capabilities: Record<string, VoxideActionConfig> = {
   // -------------------------------------------------------------------------
   // recordSale — POST /api/v1/events with event_type: "sale"
   //
@@ -284,34 +431,44 @@ ai.register({
       date:     {                  type: "string" },  // optional, ISO date
     },
     dangerous: true,
-    handler: (params: Record<string, unknown>) => {
-      const item = asText(params.item);
-      const quantity = asNumber(params.quantity);
-      const amount = asNumber(params.amount);
-      if (!item || quantity === null || amount === null) {
-        return missingFields(
-          [
-            !item ? "item" : "",
-            quantity === null ? "quantity" : "",
-            amount === null ? "amount" : "",
-          ].filter(Boolean),
-          "A sale needs an item, quantity, and amount.",
-        );
-      }
-      return submitEvent(
-        "sale",
-        withDate(
-          {
-            item,
-            quantity,
-            amount,
-            currency: currencyOf(params.currency),
-            customer: asText(params.customer),
-          },
-          params.date,
-        ),
-      );
-    },
+    handler: (params: Record<string, unknown>) =>
+      executeConfirmedRecord(
+        "recordSale",
+        "Record a sale of an item to a customer",
+        params,
+        (input) => {
+          const item = asText(input.item);
+          const quantity = asNumber(input.quantity);
+          const amount = asNumber(input.amount);
+          if (!item || quantity === null || amount === null) {
+            return {
+              ok: false,
+              clarification: missingFields(
+                [
+                  !item ? "item" : "",
+                  quantity === null ? "quantity" : "",
+                  amount === null ? "amount" : "",
+                ].filter(Boolean),
+                "A sale needs an item, quantity, and amount.",
+              ),
+            };
+          }
+          return {
+            ok: true,
+            eventType: "sale",
+            data: withDate(
+              {
+                item,
+                quantity,
+                amount,
+                currency: currencyOf(input.currency),
+                customer: asText(input.customer),
+              },
+              input.date,
+            ),
+          };
+        },
+      ),
   },
 
   // -------------------------------------------------------------------------
@@ -334,31 +491,41 @@ ai.register({
       date:        {                  type: "string" },  // optional, ISO date
     },
     dangerous: true,
-    handler: (params: Record<string, unknown>) => {
-      const description = asText(params.description);
-      const amount = asNumber(params.amount);
-      if (!description || amount === null) {
-        return missingFields(
-          [
-            !description ? "description" : "",
-            amount === null ? "amount" : "",
-          ].filter(Boolean),
-          "An expense needs a description and an amount.",
-        );
-      }
-      return submitEvent(
-        "expense",
-        withDate(
-          {
-            description,
-            amount,
-            currency: currencyOf(params.currency),
-            category: asText(params.category),
-          },
-          params.date,
-        ),
-      );
-    },
+    handler: (params: Record<string, unknown>) =>
+      executeConfirmedRecord(
+        "recordExpense",
+        "Record a business expense",
+        params,
+        (input) => {
+          const description = asText(input.description);
+          const amount = asNumber(input.amount);
+          if (!description || amount === null) {
+            return {
+              ok: false,
+              clarification: missingFields(
+                [
+                  !description ? "description" : "",
+                  amount === null ? "amount" : "",
+                ].filter(Boolean),
+                "An expense needs a description and an amount.",
+              ),
+            };
+          }
+          return {
+            ok: true,
+            eventType: "expense",
+            data: withDate(
+              {
+                description,
+                amount,
+                currency: currencyOf(input.currency),
+                category: asText(input.category),
+              },
+              input.date,
+            ),
+          };
+        },
+      ),
   },
 
   // -------------------------------------------------------------------------
@@ -382,34 +549,44 @@ ai.register({
       date:     {                  type: "string" },  // optional, ISO date
     },
     dangerous: true,
-    handler: (params: Record<string, unknown>) => {
-      const item = asText(params.item);
-      const quantity = asNumber(params.quantity);
-      const amount = asNumber(params.amount);
-      if (!item || quantity === null || amount === null) {
-        return missingFields(
-          [
-            !item ? "item" : "",
-            quantity === null ? "quantity" : "",
-            amount === null ? "amount" : "",
-          ].filter(Boolean),
-          "A purchase needs an item, quantity, and amount.",
-        );
-      }
-      return submitEvent(
-        "purchase",
-        withDate(
-          {
-            item,
-            quantity,
-            amount,
-            currency: currencyOf(params.currency),
-            supplier: asText(params.supplier),
-          },
-          params.date,
-        ),
-      );
-    },
+    handler: (params: Record<string, unknown>) =>
+      executeConfirmedRecord(
+        "recordPurchase",
+        "Record a purchase of stock or supplies from a supplier",
+        params,
+        (input) => {
+          const item = asText(input.item);
+          const quantity = asNumber(input.quantity);
+          const amount = asNumber(input.amount);
+          if (!item || quantity === null || amount === null) {
+            return {
+              ok: false,
+              clarification: missingFields(
+                [
+                  !item ? "item" : "",
+                  quantity === null ? "quantity" : "",
+                  amount === null ? "amount" : "",
+                ].filter(Boolean),
+                "A purchase needs an item, quantity, and amount.",
+              ),
+            };
+          }
+          return {
+            ok: true,
+            eventType: "purchase",
+            data: withDate(
+              {
+                item,
+                quantity,
+                amount,
+                currency: currencyOf(input.currency),
+                supplier: asText(input.supplier),
+              },
+              input.date,
+            ),
+          };
+        },
+      ),
   },
 
   // -------------------------------------------------------------------------
@@ -434,24 +611,37 @@ ai.register({
       date:     {                  type: "string" },  // optional, ISO date
     },
     dangerous: true,
-    handler: (params: Record<string, unknown>) => {
-      const item = asText(params.item);
-      const quantity = asNumber(params.quantity);
-      if (!item || quantity === null) {
-        return missingFields(
-          [!item ? "item" : "", quantity === null ? "quantity" : ""].filter(
-            Boolean,
-          ),
-          "An inventory adjustment needs an item and a signed quantity.",
-        );
-      }
-      const data: Record<string, string | number | null> = { item, quantity };
-      const reason = asText(params.reason);
-      if (reason) {
-        data.reason = reason;
-      }
-      return submitEvent("inventory_adjustment", withDate(data, params.date));
-    },
+    handler: (params: Record<string, unknown>) =>
+      executeConfirmedRecord(
+        "recordAdjustment",
+        "Adjust inventory quantity for an item. A positive quantity increases stock. A negative quantity decreases stock. Damage, loss, or spoilage must use a negative quantity.",
+        params,
+        (input) => {
+          const item = asText(input.item);
+          const quantity = asNumber(input.quantity);
+          if (!item || quantity === null) {
+            return {
+              ok: false,
+              clarification: missingFields(
+                [!item ? "item" : "", quantity === null ? "quantity" : ""].filter(
+                  Boolean,
+                ),
+                "An inventory adjustment needs an item and a signed quantity.",
+              ),
+            };
+          }
+          const data: Record<string, string | number | null> = { item, quantity };
+          const reason = asText(input.reason);
+          if (reason) {
+            data.reason = reason;
+          }
+          return {
+            ok: true,
+            eventType: "inventory_adjustment",
+            data: withDate(data, input.date),
+          };
+        },
+      ),
   },
 
   // -------------------------------------------------------------------------
@@ -481,34 +671,44 @@ ai.register({
       date:      {                  type: "string" },  // optional, ISO date
     },
     dangerous: true,
-    handler: (params: Record<string, unknown>) => {
-      const customer = asText(params.customer);
-      const amount = asNumber(params.amount);
-      const direction = directionOf(params.direction);
-      const missing = [
-        !customer ? "customer" : "",
-        amount === null ? "amount" : "",
-        !direction ? "direction" : "",
-      ].filter(Boolean);
-      if (!customer || amount === null || !direction) {
-        return missingFields(
-          missing,
-          "Customer debt needs a customer, an amount, and direction owed_to_business or owed_by_business.",
-        );
-      }
-      return submitEvent(
-        "customer_debt",
-        withDate(
-          {
-            customer,
-            amount,
-            currency: currencyOf(params.currency),
-            direction,
-          },
-          params.date,
-        ),
-      );
-    },
+    handler: (params: Record<string, unknown>) =>
+      executeConfirmedRecord(
+        "recordDebt",
+        "Record money a customer owes the business, or money the business owes a customer",
+        params,
+        (input) => {
+          const customer = asText(input.customer);
+          const amount = asNumber(input.amount);
+          const direction = directionOf(input.direction);
+          const missing = [
+            !customer ? "customer" : "",
+            amount === null ? "amount" : "",
+            !direction ? "direction" : "",
+          ].filter(Boolean);
+          if (!customer || amount === null || !direction) {
+            return {
+              ok: false,
+              clarification: missingFields(
+                missing,
+                "Customer debt needs a customer, an amount, and direction owed_to_business or owed_by_business.",
+              ),
+            };
+          }
+          return {
+            ok: true,
+            eventType: "customer_debt",
+            data: withDate(
+              {
+                customer,
+                amount,
+                currency: currencyOf(input.currency),
+                direction,
+              },
+              input.date,
+            ),
+          };
+        },
+      ),
   },
 
   // -------------------------------------------------------------------------
@@ -533,7 +733,40 @@ ai.register({
       return submitQuery(query);
     },
   },
-});
+  };
+
+  return {
+    confirmRecord,
+    capabilities,
+  };
+}
+
+export function registerVoxideCapabilities(
+  client: VoxideClient,
+  deps?: VoxideBindingsDeps,
+) {
+  const bindings = createVoxideBindings(deps);
+  client.onConfirmation(bindings.confirmRecord);
+  client.register(bindings.capabilities);
+  return bindings;
+}
+
+// ---------------------------------------------------------------------------
+// Capability registration
+// ---------------------------------------------------------------------------
+
+/**
+ * Register all six voice capabilities in a single `ai.register()` call.
+ *
+ * Action names, param shapes, endpoint routing, and `dangerous` flags are
+ * non-negotiable and must stay aligned with the backend's event/query types.
+ * See voxide_capability.md § "Non-negotiable" for the full list of constraints.
+ *
+ * Every `record*` action is `dangerous: true` (prompts user confirmation).
+ * `queryBusiness` is `dangerous: false` (read-only, no confirmation needed).
+ */
+if (ai) {
+  registerVoxideCapabilities(ai);
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
-import { MAX_AUDIO_BYTES } from "./media";
+import { fileURLToPath } from "node:url";
+import { MAX_AUDIO_BYTES, measureRecordingDurationMs } from "./media";
 import { transcribeAudio } from "./transcribe";
 
 function makeAudioBlob(
@@ -309,4 +312,64 @@ test("transcribeAudio maps non-JSON 503 and unexpected 500 responses cleanly", a
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("transcribeAudio omits duration_ms when zero, negative, non-finite, or rounding to 0, and sends rounded positive integers", async () => {
+  const originalFetch = globalThis.fetch;
+  const capturedDurations: Array<FormDataEntryValue | null> = [];
+
+  globalThis.fetch = async (_input, init) => {
+    const form = init?.body instanceof FormData ? init.body : null;
+    capturedDurations.push(form?.get("duration_ms") ?? null);
+    return new Response(JSON.stringify({ text: "hello" }), { status: 200 });
+  };
+
+  try {
+    for (const durationMs of [0, -100, Number.NaN, Number.POSITIVE_INFINITY, 0.4]) {
+      const res = await transcribeAudio(makeAudioBlob(), {
+        baseUrl: "https://ai.example.com",
+        durationMs,
+      });
+      assert.equal(res.ok, true);
+    }
+
+    for (const durationMs of [0.6, 1, 1499.6]) {
+      const res = await transcribeAudio(makeAudioBlob(), {
+        baseUrl: "https://ai.example.com",
+        durationMs,
+      });
+      assert.equal(res.ok, true);
+    }
+
+    assert.deepEqual(capturedDurations, [
+      null,
+      null,
+      null,
+      null,
+      null,
+      "1",
+      "1",
+      "1500",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("measureRecordingDurationMs measures positive monotonic duration and use-voice-recorder starts timer before recorder.start()", () => {
+  assert.equal(measureRecordingDurationMs(null, 1000), 0);
+  assert.equal(measureRecordingDurationMs(1000, 1000), 0);
+  assert.equal(measureRecordingDurationMs(1000, 950), 0);
+  assert.equal(measureRecordingDurationMs(1000, 1000.2), 1);
+  assert.equal(measureRecordingDurationMs(1000, 2450.6), 1451);
+
+  const recorderSource = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "use-voice-recorder.ts"),
+    "utf8",
+  );
+  const setStartIdx = recorderSource.indexOf("startedAtRef.current = monotonicNow();");
+  const startCallIdx = recorderSource.indexOf("recorder.start();");
+  assert.ok(setStartIdx > 0 && startCallIdx > setStartIdx, "startedAtRef must be set with monotonicNow() before recorder.start()");
+  assert.match(recorderSource, /measureRecordingDurationMs\(\s*startedAtRef\.current/);
+  assert.match(recorderSource, /durationMs:\s*audio\.durationMs > 0 \? audio\.durationMs : undefined/);
 });

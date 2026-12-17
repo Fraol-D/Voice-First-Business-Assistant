@@ -1,10 +1,19 @@
 import type {
   CreateEventRequest,
+  DashboardResponse,
   EventType,
   InterpretContext,
   InterpretationEventData,
   InterpretationResult,
 } from "@/lib/api/types";
+
+export const MAX_KNOWN_ITEMS = 200;
+export const MAX_RECENT_ITEMS = 20;
+
+export type InterpretItemHints = {
+  knownItems?: readonly string[];
+  recentItems?: readonly string[];
+};
 
 /**
  * The engine keeps no session. Each follow-up resends this block and context.
@@ -409,6 +418,29 @@ function isClearlyDifferentTransaction(
   return true;
 }
 
+function matchesPendingOption(
+  normalized: string,
+  pending: PendingClarification,
+): boolean {
+  const options = pending.options;
+  if (!Array.isArray(options) || options.length === 0) {
+    return false;
+  }
+  const stripped = normalized
+    .replace(POLITE_PREFIX_RE, "")
+    .replace(/[.!?]+$/g, "")
+    .replace(/,?\s+please$/g, "")
+    .trim();
+  for (const option of options) {
+    const normalizedOption = normalizeUtterance(option);
+    if (!normalizedOption) continue;
+    if (normalized === normalizedOption || stripped === normalizedOption) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * A pending sale must not absorb chatter or a new business question.
  * Contractions such as "what's" are expanded before the check.
@@ -420,6 +452,7 @@ export function isUnrelatedToPending(
 ): boolean {
   const normalized = normalizeUtterance(text);
   if (!normalized) return false;
+  if (matchesPendingOption(normalized, pending)) return false;
   if (isClearlyDifferentTransaction(normalized, pending)) return true;
   if (isBusinessQuery(normalized)) return true;
   if (isScopeAnswer(normalized)) return false;
@@ -467,22 +500,124 @@ export function buildInterpretationText(
   ].join("\n");
 }
 
+export function dedupeItemNames(
+  items: readonly string[] | null | undefined,
+  max: number = MAX_KNOWN_ITEMS,
+): string[] {
+  if (!Array.isArray(items) || items.length === 0 || max <= 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of items) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+    if (cleaned.length >= max) break;
+  }
+  return cleaned;
+}
+
+export function mergeKnownItems(
+  existing: readonly string[],
+  additions: readonly string[],
+  max: number = MAX_KNOWN_ITEMS,
+): string[] {
+  return dedupeItemNames([...existing, ...additions], max);
+}
+
+export function recordRecentItem(
+  recentItems: readonly string[],
+  item: string,
+  max: number = MAX_RECENT_ITEMS,
+): string[] {
+  const trimmed = item.trim();
+  if (!trimmed) {
+    return dedupeItemNames(recentItems, max);
+  }
+  return dedupeItemNames([trimmed, ...recentItems], max);
+}
+
+export function extractEventItemName(
+  request: Pick<CreateEventRequest, "event_type" | "data">,
+): string | null {
+  if (
+    request.event_type !== "sale" &&
+    request.event_type !== "purchase" &&
+    request.event_type !== "inventory_adjustment"
+  ) {
+    return null;
+  }
+  const raw = request.data.item;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function extractDashboardInventoryItems(
+  dashboard: DashboardResponse | null | undefined,
+): string[] {
+  const inventory = dashboard?.inventory;
+  if (!inventory) return [];
+  const primary =
+    Array.isArray(inventory.all_items) && inventory.all_items.length > 0
+      ? inventory.all_items
+      : inventory.items ?? [];
+  const secondary = inventory.items ?? [];
+  return dedupeItemNames(
+    [...primary.map((entry) => entry.item), ...secondary.map((entry) => entry.item)],
+    MAX_KNOWN_ITEMS,
+  );
+}
+
 export function buildInterpretationContext(
   pending: PendingClarification,
-): InterpretContext {
-  return {
-    original_text: pending.originalText,
-    previous_result: {
+  hints?: InterpretItemHints,
+): InterpretContext;
+export function buildInterpretationContext(
+  pending: PendingClarification | null,
+  hints?: InterpretItemHints,
+): InterpretContext | null;
+export function buildInterpretationContext(
+  pending: PendingClarification | null,
+  hints?: InterpretItemHints,
+): InterpretContext | null {
+  const recentItems = dedupeItemNames(hints?.recentItems, MAX_RECENT_ITEMS);
+  const knownItems = dedupeItemNames(
+    [...(hints?.knownItems ?? []), ...recentItems],
+    MAX_KNOWN_ITEMS,
+  );
+
+  if (!pending && knownItems.length === 0 && recentItems.length === 0) {
+    return null;
+  }
+
+  const context: InterpretContext = {};
+  if (pending) {
+    context.original_text = pending.originalText;
+    context.previous_result = {
       type: "clarification",
       missing_fields: [...pending.missingFields],
       question: pending.question,
-    },
-  };
+    };
+  }
+  if (knownItems.length > 0) {
+    context.known_items = knownItems;
+  }
+  if (recentItems.length > 0) {
+    context.recent_items = recentItems;
+  }
+  return context;
 }
 
 export function prepareInterpretationRequest(
   pending: PendingClarification | null,
   userText: string,
+  hints?: InterpretItemHints,
 ): PreparedInterpretation {
   const trimmed = userText.trim();
   if (pending && isCancelCommand(trimmed)) {
@@ -501,7 +636,7 @@ export function prepareInterpretationRequest(
       continues: null,
       abandonedPending: pending !== null,
       cancelledPending: false,
-      context: null,
+      context: buildInterpretationContext(null, hints),
     };
   }
 
@@ -510,7 +645,7 @@ export function prepareInterpretationRequest(
     continues: pending,
     abandonedPending: false,
     cancelledPending: false,
-    context: buildInterpretationContext(pending),
+    context: buildInterpretationContext(pending, hints),
   };
 }
 
@@ -664,7 +799,15 @@ export function resolveAssistantTurn(args: {
  */
 export function confirmRecordedEvent<T>(
   request: CreateEventRequest,
-  postEvent: (request: CreateEventRequest) => Promise<T>,
+  postEvent: (
+    request: CreateEventRequest,
+    initHeaders?: HeadersInit,
+    options?: { idempotencyKey?: string },
+  ) => Promise<T>,
+  idempotencyKey?: string,
 ): Promise<T> {
+  if (idempotencyKey) {
+    return postEvent(request, undefined, { idempotencyKey });
+  }
   return postEvent(request);
 }

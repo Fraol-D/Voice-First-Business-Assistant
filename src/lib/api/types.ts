@@ -30,8 +30,10 @@ export type InterpretPreviousResult = {
 };
 
 export type InterpretContext = {
-  original_text: string;
+  original_text?: string;
   previous_result?: InterpretPreviousResult;
+  known_items?: string[];
+  recent_items?: string[];
 };
 
 export type ClarificationReplyKind = "info";
@@ -66,9 +68,19 @@ export type CreateEventSuccess = {
   message: string;
 };
 
+export type KnownQueryType =
+  | "sales_summary"
+  | "expense_summary"
+  | "inventory_status"
+  | "inventory_value"
+  | "low_stock"
+  | "customer_debt";
+
+export type QueryType = KnownQueryType | (string & {});
+
 export type QuerySuccess = {
   success: true;
-  query_type?: string;
+  query_type?: QueryType;
   result?: unknown;
   message: string;
 };
@@ -144,10 +156,17 @@ export interface RecentActivityItem {
   timestamp: string;
 }
 
+export interface DashboardCurrencyBreakdown {
+  sales_today?: Record<string, number>;
+  expenses_today?: Record<string, number>;
+  customer_debt?: Record<string, number>;
+}
+
 export interface DashboardResponse {
   sales_today: SalesTodayMetric;
   expenses_today: ExpensesTodayMetric;
   customer_debt: CustomerDebtMetric;
   inventory: InventoryMetric;
   recent_activity: RecentActivityItem[];
+  currency_breakdown?: DashboardCurrencyBreakdown;
 }
