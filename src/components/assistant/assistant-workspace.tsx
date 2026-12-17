@@ -17,6 +17,7 @@ import {
   healthCheck,
   interpretText,
   isInsufficientStockFailure,
+  listEvents,
   queryBusiness,
   updateEvent,
 } from "@/lib/api/client";
@@ -29,12 +30,19 @@ import {
 import type {
   CreateEventRequest,
   EventFieldChange,
+  EventRecord,
   EventType,
   InsufficientStockDetails,
   InterpretationEventData,
   LowStockItem,
   RecentEventContext,
 } from "@/lib/api/types";
+import {
+  decideDuplicateBeforeSave,
+  DUPLICATE_CHECK_TIMEOUT_MS,
+  formatDuplicateWarningMessage,
+  RECENT_EVENTS_DUPLICATE_LIMIT,
+} from "@/lib/assistant/duplicates";
 import {
   applyLocalStockDelta,
   checkSaleOversellWarning,
@@ -325,6 +333,12 @@ export function AssistantWorkspace() {
   const [formError, setFormError] = useState<string | null>(null);
   const [oversellConflict, setOversellConflict] =
     useState<InsufficientStockDetails | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState<{
+    duplicate: EventRecord;
+    minutesAgo: number;
+  } | null>(null);
+  const [duplicateBypassed, setDuplicateBypassed] = useState(false);
+  const [duplicateSkipped, setDuplicateSkipped] = useState(false);
   const [knownStock, setKnownStock] = useState<LowStockItem[]>([]);
   const [pendingEvent, setPendingEvent] = useState<PendingEvent | null>(null);
   const [pendingClarification, setPendingClarification] =
@@ -724,6 +738,9 @@ export function AssistantWorkspace() {
 
         setFormError(null);
         setOversellConflict(null);
+        setDuplicateWarning(null);
+        setDuplicateBypassed(false);
+        setDuplicateSkipped(false);
         setPendingEvent(event);
         setIsManualModalOpen(true);
         return;
@@ -1146,6 +1163,9 @@ export function AssistantWorkspace() {
     if ("error" in built) {
       setFormError(built.error);
       setOversellConflict(null);
+      setDuplicateWarning(null);
+      setDuplicateBypassed(false);
+      setDuplicateSkipped(false);
       setPendingEvent(null);
       setPendingClarification(null);
       setActiveClarificationId(null);
@@ -1154,19 +1174,57 @@ export function AssistantWorkspace() {
 
     setFormError(null);
     setOversellConflict(null);
+    setDuplicateWarning(null);
+    setDuplicateBypassed(false);
+    setDuplicateSkipped(false);
     setPendingEvent(built);
   }
 
-  async function confirmManualEvent(options?: { allowOversell?: boolean }) {
+  async function confirmManualEvent(options?: {
+    allowOversell?: boolean;
+    skipDuplicateCheck?: boolean;
+  }) {
     if (!pendingEvent || busyRef.current) return;
     if (confirmedEventRef.current === pendingEvent) return;
+    if (duplicateSkipped) return;
 
     busyRef.current = true;
     setManualSubmitting(true);
     setFormError(null);
     setOversellConflict(null);
 
+    const bypassDuplicateCheck =
+      Boolean(options?.skipDuplicateCheck) ||
+      Boolean(options?.allowOversell) ||
+      duplicateBypassed;
+
+    if (options?.skipDuplicateCheck) {
+      setDuplicateWarning(null);
+      setDuplicateBypassed(true);
+    }
+
     try {
+      const duplicateDecision = await decideDuplicateBeforeSave({
+        candidate: {
+          event_type: pendingEvent.request.event_type,
+          data: pendingEvent.request.data,
+        },
+        bypassDuplicateCheck,
+        fetchRecentEvents: (fetchOpts) =>
+          listEvents({ limit: RECENT_EVENTS_DUPLICATE_LIMIT }, undefined, {
+            timeoutMs: fetchOpts?.timeoutMs ?? DUPLICATE_CHECK_TIMEOUT_MS,
+            signal: fetchOpts?.signal,
+          }),
+      });
+
+      if (duplicateDecision.action === "warn") {
+        setDuplicateWarning({
+          duplicate: duplicateDecision.duplicate,
+          minutesAgo: duplicateDecision.minutesAgo,
+        });
+        return;
+      }
+
       const result = options?.allowOversell
         ? await confirmRecordedEvent(
             pendingEvent.request,
@@ -1306,6 +1364,9 @@ export function AssistantWorkspace() {
 
       setPendingEvent(null);
       setOversellConflict(null);
+      setDuplicateWarning(null);
+      setDuplicateBypassed(false);
+      setDuplicateSkipped(false);
       setIsManualModalOpen(false);
       setManualItem("");
       setManualQuantity("");
@@ -1336,6 +1397,24 @@ export function AssistantWorkspace() {
     setPendingEvent(null);
     setFormError(null);
     setOversellConflict(null);
+    setDuplicateWarning(null);
+    setDuplicateBypassed(false);
+    setDuplicateSkipped(false);
+  }
+
+  function handleSkipDuplicate() {
+    if (manualSubmitting || !pendingEvent || duplicateSkipped) return;
+
+    setDuplicateWarning(null);
+    setDuplicateSkipped(true);
+    pushFeed({
+      id: nextId("skipped"),
+      kind: "assistant-note",
+      badge: t("duplicateGuard.skippedBadge"),
+      tone: "answer",
+      text: t("duplicateGuard.skippedNote"),
+      timestamp: t("common.justNow"),
+    });
   }
 
   async function handleConfirmUpdate(
@@ -2118,7 +2197,11 @@ export function AssistantWorkspace() {
                   {t("manualModal.reviewIntro")}
                 </p>
 
-                <div className="rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5 text-foreground">
+                <div
+                  className={`rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5 text-foreground ${
+                    duplicateSkipped ? "opacity-75" : ""
+                  }`}
+                >
                   {pendingEvent.summary}
 
                   {(() => {
@@ -2162,13 +2245,14 @@ export function AssistantWorkspace() {
                 </div>
 
                 {(() => {
-                  const stockWarning = !oversellConflict
-                    ? checkSaleOversellWarning({
-                        eventType: pendingEvent.request.event_type,
-                        data: pendingEvent.request.data,
-                        knownStock,
-                      })
-                    : null;
+                  const stockWarning =
+                    !oversellConflict && !duplicateSkipped
+                      ? checkSaleOversellWarning({
+                          eventType: pendingEvent.request.event_type,
+                          data: pendingEvent.request.data,
+                          knownStock,
+                        })
+                      : null;
                   return stockWarning ? (
                     <div
                       className="rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs sm:text-sm text-foreground space-y-0.5"
@@ -2181,6 +2265,36 @@ export function AssistantWorkspace() {
                     </div>
                   ) : null;
                 })()}
+
+                {duplicateWarning && !duplicateSkipped ? (
+                  <div
+                    className="rounded-xl border border-warning/50 bg-warning/15 px-3.5 py-2.5 text-xs sm:text-sm text-foreground space-y-1"
+                    role="alert"
+                  >
+                    <div className="font-semibold text-warning uppercase tracking-wider text-[10px]">
+                      {t("duplicateGuard.warningBadge")}
+                    </div>
+                    <p>
+                      {formatDuplicateWarningMessage(
+                        pendingEvent.request.event_type,
+                        duplicateWarning.minutesAgo,
+                        t,
+                      )}
+                    </p>
+                  </div>
+                ) : null}
+
+                {duplicateSkipped ? (
+                  <div
+                    className="rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5 text-xs sm:text-sm text-muted space-y-1"
+                    role="status"
+                  >
+                    <span className="inline-flex items-center rounded-full border border-border bg-surface-strong px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                      {t("duplicateGuard.skippedBadge")}
+                    </span>
+                    <p>{t("duplicateGuard.skippedNote")}</p>
+                  </div>
+                ) : null}
 
                 {manualSubmitting ? (
                   <div
@@ -2213,69 +2327,117 @@ export function AssistantWorkspace() {
                 ) : null}
 
                 <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-3 border-t border-border">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (oversellConflict || pendingEvent.source === "text") {
-                        closeManual();
-                      } else {
-                        setPendingEvent(null);
-                        setFormError(null);
-                        setOversellConflict(null);
-                      }
-                    }}
-                    disabled={manualSubmitting}
-                    className="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-border px-5 py-2.5 min-h-[44px] text-xs font-medium text-muted hover:text-foreground transition-colors disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 cursor-pointer"
-                  >
-                    {oversellConflict || pendingEvent.source === "text"
-                      ? t("manualModal.cancel")
-                      : t("manualModal.edit")}
-                  </button>
+                  {duplicateSkipped ? (
+                    <button
+                      type="button"
+                      onClick={closeManual}
+                      className="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-border px-5 py-2.5 min-h-[44px] text-xs font-medium text-foreground hover:border-border-strong transition-colors active:scale-95 cursor-pointer"
+                    >
+                      {t("common.close")}
+                    </button>
+                  ) : duplicateWarning ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleSkipDuplicate}
+                        disabled={manualSubmitting}
+                        className="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-border px-5 py-2.5 min-h-[44px] text-xs font-medium text-muted hover:text-foreground transition-colors disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 cursor-pointer"
+                      >
+                        {t("duplicateGuard.dontSave")}
+                      </button>
 
-                  {oversellConflict ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void confirmManualEvent({ allowOversell: true })
-                      }
-                      disabled={manualSubmitting}
-                      aria-busy={manualSubmitting}
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-warning hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 cursor-pointer shadow-sm"
-                    >
-                      {manualSubmitting ? (
-                        <>
-                          <span
-                            className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
-                            aria-hidden="true"
-                          />
-                          <span>{t("manualModal.recordingInProgress")}</span>
-                        </>
-                      ) : (
-                        t("stockGuard.recordAnyway")
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void confirmManualEvent({ skipDuplicateCheck: true })
+                        }
+                        disabled={manualSubmitting}
+                        aria-busy={manualSubmitting}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-warning hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 cursor-pointer shadow-sm"
+                      >
+                        {manualSubmitting ? (
+                          <>
+                            <span
+                              className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                              aria-hidden="true"
+                            />
+                            <span>{t("manualModal.recordingInProgress")}</span>
+                          </>
+                        ) : (
+                          t("duplicateGuard.saveAgain")
+                        )}
+                      </button>
+                    </>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => void confirmManualEvent()}
-                      disabled={manualSubmitting}
-                      aria-busy={manualSubmitting}
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-accent hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 cursor-pointer shadow-sm"
-                    >
-                      {manualSubmitting ? (
-                        <>
-                          <span
-                            className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
-                            aria-hidden="true"
-                          />
-                          <span>{t("manualModal.recordingInProgress")}</span>
-                        </>
-                      ) : formError ? (
-                        t("manualModal.retryRecord")
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (oversellConflict || pendingEvent.source === "text") {
+                            closeManual();
+                          } else {
+                            setPendingEvent(null);
+                            setFormError(null);
+                            setOversellConflict(null);
+                            setDuplicateWarning(null);
+                            setDuplicateBypassed(false);
+                            setDuplicateSkipped(false);
+                          }
+                        }}
+                        disabled={manualSubmitting}
+                        className="w-full sm:w-auto inline-flex items-center justify-center rounded-full border border-border px-5 py-2.5 min-h-[44px] text-xs font-medium text-muted hover:text-foreground transition-colors disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 cursor-pointer"
+                      >
+                        {oversellConflict || pendingEvent.source === "text"
+                          ? t("manualModal.cancel")
+                          : t("manualModal.edit")}
+                      </button>
+
+                      {oversellConflict ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void confirmManualEvent({ allowOversell: true })
+                          }
+                          disabled={manualSubmitting}
+                          aria-busy={manualSubmitting}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-warning hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 cursor-pointer shadow-sm"
+                        >
+                          {manualSubmitting ? (
+                            <>
+                              <span
+                                className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                                aria-hidden="true"
+                              />
+                              <span>{t("manualModal.recordingInProgress")}</span>
+                            </>
+                          ) : (
+                            t("stockGuard.recordAnyway")
+                          )}
+                        </button>
                       ) : (
-                        t("manualModal.confirmRecord")
+                        <button
+                          type="button"
+                          onClick={() => void confirmManualEvent()}
+                          disabled={manualSubmitting}
+                          aria-busy={manualSubmitting}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-accent hover:opacity-90 border border-border px-6 py-2.5 min-h-[44px] text-xs font-semibold text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 cursor-pointer shadow-sm"
+                        >
+                          {manualSubmitting ? (
+                            <>
+                              <span
+                                className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-white border-t-transparent"
+                                aria-hidden="true"
+                              />
+                              <span>{t("manualModal.recordingInProgress")}</span>
+                            </>
+                          ) : formError ? (
+                            t("manualModal.retryRecord")
+                          ) : (
+                            t("manualModal.confirmRecord")
+                          )}
+                        </button>
                       )}
-                    </button>
+                    </>
                   )}
                 </div>
               </div>

@@ -416,6 +416,25 @@
     "insufficientMessage": "Only {available} {item} in stock, but this sale is for {requested}.",
     "recordAnyway": "Record anyway"
   },
+  "duplicateGuard": {
+    "warningBadge": "Possible duplicate",
+    "messageJustNow": "You already saved this same {eventType} just now. Save it again?",
+    "messageOneMinute": "You already saved this same {eventType} 1 minute ago. Save it again?",
+    "messageMinutes": "You already saved this same {eventType} {minutes} minutes ago. Save it again?",
+    "saveAgain": "Save again",
+    "dontSave": "Don't save",
+    "skippedBadge": "Skipped",
+    "skippedNote": "Skipped — this record was not saved again.",
+    "eventTypes": {
+      "sale": "sale",
+      "expense": "expense",
+      "purchase": "purchase",
+      "inventory_adjustment": "inventory adjustment",
+      "customer_debt": "customer debt",
+      "debt_payment": "debt payment",
+      "default": "record"
+    }
+  },
   "correction": {
     "badge": "Confirm Update",
     "updatedBadge": "Updated",
