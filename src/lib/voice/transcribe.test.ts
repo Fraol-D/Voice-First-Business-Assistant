@@ -356,6 +356,60 @@ test("transcribeAudio omits duration_ms when zero, negative, non-finite, or roun
   }
 });
 
+test("transcribeAudio maps 503 provider_busy and 429 to provider_busy with server message and retryAfterSeconds", async () => {
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          error: "provider_busy",
+          message: "Meri is busy right now. Please try again in a minute.",
+          retry_after_seconds: 60,
+        }),
+        { status: 503 },
+      );
+
+    const busy503 = await transcribeAudio(makeAudioBlob(), {
+      baseUrl: "https://ai.example.com",
+    });
+
+    assert.equal(busy503.ok, false);
+    if (!busy503.ok) {
+      assert.equal(busy503.error, "provider_busy");
+      assert.equal(
+        busy503.message,
+        "Meri is busy right now. Please try again in a minute.",
+      );
+      assert.equal(busy503.retryAfterSeconds, 60);
+      assert.equal(busy503.status, 503);
+    }
+
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: "Too Many Requests" }), {
+        status: 429,
+        headers: { "Retry-After": "25" },
+      });
+
+    const busy429 = await transcribeAudio(makeAudioBlob(), {
+      baseUrl: "https://ai.example.com",
+    });
+
+    assert.equal(busy429.ok, false);
+    if (!busy429.ok) {
+      assert.equal(busy429.error, "provider_busy");
+      assert.equal(
+        busy429.message,
+        "Meri is busy right now. Please try again in a minute.",
+      );
+      assert.equal(busy429.retryAfterSeconds, 25);
+      assert.equal(busy429.status, 429);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("measureRecordingDurationMs measures positive monotonic duration and use-voice-recorder starts timer before recorder.start()", () => {
   assert.equal(measureRecordingDurationMs(null, 1000), 0);
   assert.equal(measureRecordingDurationMs(1000, 1000), 0);

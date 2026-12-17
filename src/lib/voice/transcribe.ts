@@ -1,3 +1,7 @@
+import {
+  DEFAULT_BUSY_MESSAGE,
+  parseRetryAfterSeconds,
+} from "@/lib/assistant/busy";
 import { getAiEngineUrl } from "@/lib/config";
 import { MAX_AUDIO_BYTES, filenameForMimeType } from "@/lib/voice/media";
 
@@ -7,6 +11,7 @@ export type TranscribeErrorCode =
   | "config"
   | "invalid_audio"
   | "audio_too_large"
+  | "provider_busy"
   | "transcription_unavailable"
   | "empty_transcript"
   | "timeout"
@@ -23,6 +28,7 @@ export type TranscribeFailure = {
   ok: false;
   error: TranscribeErrorCode;
   message: string;
+  retryAfterSeconds?: number;
   status?: number;
 };
 
@@ -42,6 +48,7 @@ type TranscribePayload = {
   error?: unknown;
   message?: unknown;
   detail?: unknown;
+  retry_after_seconds?: unknown;
 };
 
 async function readJsonSafe(response: Response): Promise<TranscribePayload | null> {
@@ -61,6 +68,7 @@ async function readJsonSafe(response: Response): Promise<TranscribePayload | nul
 function mapHttpFailure(
   status: number,
   payload: TranscribePayload | null,
+  retryAfterHeader?: string | null,
 ): TranscribeFailure {
   const serverError =
     typeof payload?.error === "string" ? payload.error.trim() : "";
@@ -79,6 +87,24 @@ function mapHttpFailure(
       ok: false,
       error: "invalid_audio",
       message: "Could not process that audio recording. Please try again or type your message.",
+      status,
+    };
+  }
+
+  if (serverError === "provider_busy" || status === 429) {
+    const serverMessage =
+      typeof payload?.message === "string" && payload.message.trim()
+        ? payload.message.trim()
+        : DEFAULT_BUSY_MESSAGE;
+    const retryAfterSeconds = parseRetryAfterSeconds(
+      payload?.retry_after_seconds,
+      retryAfterHeader,
+    );
+    return {
+      ok: false,
+      error: "provider_busy",
+      message: serverMessage,
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
       status,
     };
   }
@@ -203,7 +229,11 @@ export async function transcribeAudio(
   const payload = await readJsonSafe(response);
 
   if (!response.ok) {
-    return mapHttpFailure(response.status, payload);
+    return mapHttpFailure(
+      response.status,
+      payload,
+      response.headers.get("Retry-After"),
+    );
   }
 
   const text = typeof payload?.text === "string" ? payload.text.trim() : "";

@@ -1029,6 +1029,22 @@ test("interpretText sends known_items and recent_items on fresh messages and omi
       text: "Hello",
       language: "en",
     });
+
+    // known_items_total is forwarded even when known_items is empty/omitted
+    const res3 = await interpretText("Hello", "en", {
+      known_items: [],
+      known_items_total: 42,
+      recent_items: ["Shoes"],
+    });
+    assert.equal(res3.ok, true);
+    assert.deepEqual(capturedBodies[2], {
+      text: "Hello",
+      language: "en",
+      context: {
+        known_items_total: 42,
+        recent_items: ["Shoes"],
+      },
+    });
   } finally {
     globalThis.fetch = originalFetch;
     if (previous === undefined) {
@@ -1441,6 +1457,121 @@ test("deleteEvent sends DELETE with auth, handles idempotent 200, and maps 404",
     }
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("interpretText maps reply_kind 'busy', HTTP 429, HTTP 503 provider_busy, and unreachable engine to busy results", async () => {
+  const previous = process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+  process.env.NEXT_PUBLIC_AI_ENGINE_URL = "https://ai.example.com";
+  const originalFetch = globalThis.fetch;
+
+  try {
+    // HTTP 200 clarification with reply_kind: "busy" and retry_after_seconds
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          type: "clarification",
+          question: "Meri is busy right now. Please try again in a minute.",
+          missing_fields: [],
+          reply_kind: "busy",
+          retry_after_seconds: 60,
+        }),
+        { status: 200, headers: { "Retry-After": "60" } },
+      );
+
+    const okBusy = await interpretText("I sold 3 shoes for 9000 birr", "en");
+    assert.equal(okBusy.ok, true);
+    if (okBusy.ok && okBusy.data.type === "clarification") {
+      assert.equal(okBusy.data.reply_kind, "busy");
+      assert.equal(okBusy.data.retry_after_seconds, 60);
+      assert.equal(
+        okBusy.data.question,
+        "Meri is busy right now. Please try again in a minute.",
+      );
+    }
+
+    // HTTP 200 reply_kind: "busy" falls back to Retry-After header when body omits retry_after_seconds
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          type: "clarification",
+          question: "Meri is busy right now. Please try again in a minute.",
+          missing_fields: [],
+          reply_kind: "busy",
+        }),
+        { status: 200, headers: { "Retry-After": "45" } },
+      );
+
+    const headerBusy = await interpretText("I sold 3 shoes", "en");
+    assert.equal(headerBusy.ok, true);
+    if (headerBusy.ok && headerBusy.data.type === "clarification") {
+      assert.equal(headerBusy.data.reply_kind, "busy");
+      assert.equal(headerBusy.data.retry_after_seconds, 45);
+    }
+
+    // HTTP 429 maps to ApiFailure kind: "busy"
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: "Too Many Requests" }), {
+        status: 429,
+        headers: { "Retry-After": "30" },
+      });
+
+    const tooMany = await interpretText("I sold 3 shoes", "en");
+    assert.equal(tooMany.ok, false);
+    if (!tooMany.ok) {
+      assert.equal(tooMany.kind, "busy");
+      assert.equal(tooMany.status, 429);
+      assert.equal(tooMany.retry_after_seconds, 30);
+      assert.equal(
+        tooMany.message,
+        "Meri is busy right now. Please try again in a minute.",
+      );
+    }
+
+    // HTTP 503 provider_busy maps to ApiFailure kind: "busy" preserving message & retry_after_seconds
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          error: "provider_busy",
+          message: "Meri is busy right now. Please try again in a minute.",
+          retry_after_seconds: 50,
+        }),
+        { status: 503 },
+      );
+
+    const providerBusy = await interpretText("I sold 3 shoes", "en");
+    assert.equal(providerBusy.ok, false);
+    if (!providerBusy.ok) {
+      assert.equal(providerBusy.kind, "busy");
+      assert.equal(providerBusy.status, 503);
+      assert.equal(providerBusy.retry_after_seconds, 50);
+      assert.equal(
+        providerBusy.message,
+        "Meri is busy right now. Please try again in a minute.",
+      );
+    }
+
+    // Unreachable engine (fetch throws) maps to friendly busy result
+    globalThis.fetch = async () => {
+      throw new TypeError("fetch failed");
+    };
+
+    const unreachable = await interpretText("I sold 3 shoes", "en");
+    assert.equal(unreachable.ok, false);
+    if (!unreachable.ok) {
+      assert.equal(unreachable.kind, "busy");
+      assert.equal(
+        unreachable.message,
+        "Meri is busy right now. Please try again in a minute.",
+      );
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous === undefined) {
+      delete process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+    } else {
+      process.env.NEXT_PUBLIC_AI_ENGINE_URL = previous;
+    }
   }
 });
 
