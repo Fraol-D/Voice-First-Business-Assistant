@@ -172,7 +172,15 @@
     "inventorySummary": "የክምችት ማስተካከያ፦ {quantity} {item} · {reason}",
     "debtSummary": "የደንበኛ ዕዳ፦ {customer} · {amount} · {direction}",
     "debtDirectionOwedToBusiness": "ደንበኛው ለንግዱ ዕዳ አለበት",
-    "debtDirectionOwedByBusiness": "ንግዱ ለደንበኛው ዕዳ አለበት"
+    "debtDirectionOwedByBusiness": "ንግዱ ለደንበኛው ዕዳ አለበት",
+    "debtPaymentRecorded": "የዕዳ ክፍያ ተመዝግቧል",
+    "debtPaymentHeadline": "{customer} {amount} መልሰው ከፍለዋል",
+    "debtPaymentCustomerOnly": "{customer} የዕዳ ክፍያ ፈጽመዋል",
+    "debtPaymentAmountOnly": "የ{amount} የዕዳ ክፍያ",
+    "debtPaymentFallback": "የዕዳ ክፍያ",
+    "debtPaymentSummary": "የዕዳ ክፍያ፦ {customer} {amount} መልሰው ከፍለዋል",
+    "saleCreditWithCustomer": "የተከፈለ {paid} · {customer} {owed} ይቀርባቸዋል",
+    "saleCreditSummary": "የተከፈለ {paid} · ቀሪ ዕዳ {owed}"
   },
   "manualModal": {
     "badge": "የእጅ ምዝገባ",
@@ -203,8 +211,15 @@
       "expense": "ወጪ",
       "purchase": "ግዢ",
       "inventory_adjustment": "የክምችት ማስተካከያ",
-      "customer_debt": "የደንበኛ ዕዳ"
+      "customer_debt": "የደንበኛ ዕዳ",
+      "debt_payment": "የዕዳ ክፍያ"
     },
+    "paidAmount": "የተከፈለ መጠን (አማራጭ)",
+    "paidAmountPlaceholder": "ሙሉ በሙሉ ከተከፈለ ባዶ ይተዉት",
+    "paidAmountHint": "ቀሪ ዕዳ፦ {owed}",
+    "customerRequiredForCredit": "ደንበኛ (ለብድር ግዴታ)",
+    "noteOptional": "ማስታወሻ (አማራጭ)",
+    "notePlaceholder": "ለምሳሌ፦ ለሸሚዝ የተከፈለ",
     "description": "ዝርዝር መግለጫ",
     "descriptionPlaceholder": "ለምሳሌ፦ ትራንስፖርት፣ መብራት",
     "category": "ምድብ (አማራጭ)",
@@ -301,6 +316,7 @@
       "purchase": "ግዢዎች",
       "expense": "ወጪዎች",
       "customer_debt": "ዕዳዎች",
+      "debt_payment": "የዕዳ ክፍያዎች",
       "inventory_adjustment": "የክምችት ማስተካከያዎች",
       "startDate": "መጀመሪያ ቀን",
       "endDate": "መጨረሻ ቀን",
@@ -319,13 +335,16 @@
       "purchase": "ግዢ",
       "expense": "ወጪ",
       "customer_debt": "ዕዳ",
+      "debt_payment": "የዕዳ ክፍያ",
       "inventory_adjustment": "ማስተካከያ"
     },
     "details": {
       "customer": "ደንበኛ፦ {value}",
       "supplier": "አቅራቢ፦ {value}",
       "category": "ምድብ፦ {value}",
-      "reason": "ምክንያት፦ {value}"
+      "reason": "ምክንያት፦ {value}",
+      "note": "ማስታወሻ፦ {value}",
+      "paidOwed": "የተከፈለ {paid} · ቀሪ {owed}"
     },
     "actions": {
       "edit": "አስተካክል",
@@ -353,6 +372,10 @@
       "currency": "የገንዘብ አይነት (ባለ 3 ፊደል ኮድ)",
       "currencyPlaceholder": "ለምሳሌ፦ ETB",
       "amount": "መጠን",
+      "paidAmount": "የተከፈለ መጠን (አማራጭ)",
+      "paidAmountPlaceholder": "ሙሉ በሙሉ ከተከፈለ ባዶ ይተዉት",
+      "note": "ማስታወሻ (አማራጭ)",
+      "notePlaceholder": "ለምሳሌ፦ በጥሬ ገንዘብ የተከፈለ",
       "date": "ቀን",
       "save": "ለውጦችን አስቀምጥ",
       "saving": "በማስቀመጥ ላይ…",
@@ -371,7 +394,10 @@
       "invalidDate": "ቀኑ ትክክለኛ YYYY-MM-DD መሆን አለበት።",
       "invalidStart": "የመጀመሪያ ቀን ትክክለኛ ቀን መሆን አለበት።",
       "invalidEnd": "የመጨረሻ ቀን ትክክለኛ ቀን መሆን አለበት።",
-      "startAfterEnd": "የመጀመሪያ ቀን ከመጨረሻ ቀን በፊት ወይም እኩል መሆን አለበት።"
+      "startAfterEnd": "የመጀመሪያ ቀን ከመጨረሻ ቀን በፊት ወይም እኩል መሆን አለበት።",
+      "invalidPaidAmount": "የተከፈለው መጠን ዜሮ ወይም ከዚያ በላይ መሆን አለበት።",
+      "paidExceedsAmount": "የተከፈለው መጠን ከጠቅላላው የሽያጭ መጠን መብለጥ አይችልም።",
+      "customerRequiredForCredit": "ቀሪ ዕዳ ሲኖር የደንበኛ ስም ማስገባት ግዴታ ነው።"
     },
     "undo": {
       "button": "ቀልብስ",
@@ -383,6 +409,38 @@
     "feedback": {
       "updated": "መዝገቡ ተዘምኗል።",
       "deleted": "መዝገቡ ተሰርዟል።"
+    }
+  },
+  "stockGuard": {
+    "warningBadge": "የክምችት ማስጠንቀቂያ",
+    "insufficientMessage": "በክምችት ያለው {available} {item} ብቻ ነው፣ ነገር ግን ይህ ሽያጭ ለ{requested} ነው።",
+    "recordAnyway": "ለማንኛውም መዝግብ"
+  },
+  "correction": {
+    "badge": "ማሻሻያውን ያረጋግጡ",
+    "updatedBadge": "ተዘምኗል",
+    "title": "የመጨረሻውን መዝገብ ያዘምኑ?",
+    "confirm": "አረጋግጥ",
+    "saving": "በማዘመን ላይ…",
+    "appliedNote": "መዝገቡ ተዘምኗል።",
+    "cancelledNote": "ማሻሻያው ተሰርዟል። ቀዳሚው መዝገብ እንዳለ ቆይቷል።",
+    "unknownRecord": "ለማዘመን ያንን የቅርብ ጊዜ መዝገብ ማግኘት አልተቻለም። እባክዎ በዳሽቦርድ ውስጥ ካለው የመዝገቦች ክፍል ያስተካክሉት።",
+    "recordMissing": "ያ መዝገብ ከአሁን በኋላ የለም እና ማዘመን አልተቻለም።",
+    "noneValue": "የለም",
+    "fields": {
+      "item": "ዕቃ",
+      "quantity": "ብዛት",
+      "amount": "መጠን",
+      "paid_amount": "የተከፈለ",
+      "customer": "ደንበኛ",
+      "supplier": "አቅራቢ",
+      "description": "ዝርዝር መግለጫ",
+      "category": "ምድብ",
+      "reason": "ምክንያት",
+      "direction": "የዕዳ አይነት",
+      "date": "ቀን",
+      "currency": "የገንዘብ አይነት",
+      "note": "ማስታወሻ"
     }
   }
 }

@@ -10,15 +10,20 @@ import type {
   CreateEventSuccess,
   DashboardResponse,
   DeleteEventSuccess,
+  EventFieldChange,
   EventRecord,
+  EventType,
   GetEventSuccess,
   HealthSuccess,
+  InsufficientStockDetails,
+  InsufficientStockFailure,
   InterpretContext,
   InterpretationResult,
   ListEventsFilters,
   ListEventsSuccess,
   QueryRequest,
   QuerySuccess,
+  RecentEventContext,
   UpdateEventSuccess,
 } from "@/lib/api/types";
 import { buildEventsQueryString } from "@/lib/records/query";
@@ -114,6 +119,52 @@ function dedupeStrings(
   return result;
 }
 
+function sanitizeRecentEvent(
+  raw: RecentEventContext | null | undefined,
+): RecentEventContext | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  const eventType =
+    typeof raw.event_type === "string" ? raw.event_type.trim() : "";
+  if (!id || !(EVENT_TYPES as readonly string[]).includes(eventType)) {
+    return undefined;
+  }
+
+  const out: RecentEventContext = {
+    id,
+    event_type: eventType as EventType,
+  };
+
+  if (typeof raw.item === "string" && raw.item.trim()) {
+    out.item = raw.item.trim();
+  }
+  if (typeof raw.quantity === "number" && Number.isFinite(raw.quantity)) {
+    out.quantity = raw.quantity;
+  }
+  if (typeof raw.amount === "number" && Number.isFinite(raw.amount)) {
+    out.amount = raw.amount;
+  }
+  if (typeof raw.unit_price === "number" && Number.isFinite(raw.unit_price)) {
+    out.unit_price = raw.unit_price;
+  }
+  if (typeof raw.currency === "string" && raw.currency.trim()) {
+    out.currency = raw.currency.trim().toUpperCase();
+  }
+  if (typeof raw.customer === "string" && raw.customer.trim()) {
+    out.customer = raw.customer.trim();
+  }
+  if (typeof raw.paid_amount === "number" && Number.isFinite(raw.paid_amount)) {
+    out.paid_amount = raw.paid_amount;
+  }
+  if (typeof raw.date === "string" && raw.date.trim()) {
+    out.date = raw.date.trim();
+  }
+
+  return out;
+}
+
 function sanitizeInterpretContext(
   context: InterpretContext | null | undefined,
 ): InterpretContext | undefined {
@@ -142,6 +193,10 @@ function sanitizeInterpretContext(
   if (recent.length > 0) {
     out.recent_items = recent;
   }
+  const recentEvent = sanitizeRecentEvent(context.recent_event);
+  if (recentEvent) {
+    out.recent_event = recentEvent;
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -157,9 +212,11 @@ const RECORD_NOT_FOUND_MESSAGE = "Record not found.";
 type ErrorPayload = {
   success?: boolean;
   status?: string;
+  code?: string;
   message?: string;
   question?: string;
   detail?: unknown;
+  details?: unknown;
   missing_fields?: unknown;
   options?: unknown;
   reply_kind?: unknown;
@@ -169,6 +226,7 @@ type ErrorPayload = {
     | {
         code?: string;
         message?: string;
+        details?: unknown;
       };
 };
 
@@ -203,6 +261,44 @@ function isEventData(
   );
 }
 
+function isChangeScalar(value: unknown): value is string | number | null {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+function isEventChangesMap(
+  value: unknown,
+): value is Record<string, EventFieldChange> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  return Object.values(value).every((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return false;
+    }
+    const rec = entry as Record<string, unknown>;
+    const validFrom = rec.from === undefined || isChangeScalar(rec.from);
+    const validTo = rec.to === undefined || isChangeScalar(rec.to);
+    return validFrom && validTo && ("from" in rec || "to" in rec);
+  });
+}
+
+function sanitizeEventChanges(
+  raw: Record<string, EventFieldChange>,
+): Record<string, EventFieldChange> {
+  const out: Record<string, EventFieldChange> = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    out[key] = {
+      from: entry.from === undefined ? null : entry.from,
+      to: entry.to === undefined ? null : entry.to,
+    };
+  }
+  return out;
+}
+
 function isInterpretationResult(value: unknown): value is InterpretationResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return false;
@@ -213,6 +309,21 @@ function isInterpretationResult(value: unknown): value is InterpretationResult {
       typeof payload.event_type === "string" &&
       (EVENT_TYPES as readonly string[]).includes(payload.event_type) &&
       isEventData(payload.data)
+    );
+  }
+  if (payload.type === "update_event") {
+    const validMessage =
+      payload.message === undefined ||
+      payload.message === null ||
+      typeof payload.message === "string";
+    return (
+      typeof payload.event_id === "string" &&
+      payload.event_id.trim().length > 0 &&
+      typeof payload.event_type === "string" &&
+      (EVENT_TYPES as readonly string[]).includes(payload.event_type) &&
+      isEventData(payload.data) &&
+      isEventChangesMap(payload.changes) &&
+      validMessage
     );
   }
   if (payload.type === "query") {
@@ -278,6 +389,50 @@ function isEventRecordObject(value: unknown): value is EventRecord {
   );
 }
 
+function parseInsufficientStockDetails(
+  raw: unknown,
+): InsufficientStockDetails | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const rec = raw as Record<string, unknown>;
+  const item = typeof rec.item === "string" ? rec.item.trim() : "";
+  const available =
+    typeof rec.available === "number" && Number.isFinite(rec.available)
+      ? rec.available
+      : null;
+  const requested =
+    typeof rec.requested === "number" && Number.isFinite(rec.requested)
+      ? rec.requested
+      : null;
+  if (!item || available === null || requested === null) {
+    return undefined;
+  }
+  const unit =
+    typeof rec.unit === "string" && rec.unit.trim() ? rec.unit.trim() : null;
+  return {
+    item,
+    available,
+    requested,
+    unit,
+  };
+}
+
+export function isInsufficientStockFailure(
+  result: ApiResult<unknown> | ApiFailure | null | undefined,
+): result is InsufficientStockFailure {
+  return Boolean(
+    result &&
+      !result.ok &&
+      result.status === 409 &&
+      result.code === "INSUFFICIENT_STOCK" &&
+      result.details &&
+      typeof result.details.item === "string" &&
+      typeof result.details.available === "number" &&
+      typeof result.details.requested === "number",
+  );
+}
+
 function failureFromPayload(
   payload: ErrorPayload | null,
   httpStatus: number,
@@ -296,9 +451,26 @@ function failureFromPayload(
       : undefined;
   const errorStr =
     typeof payload?.error === "string" ? payload.error.trim() : undefined;
+  const detailObj =
+    payload?.detail &&
+    typeof payload.detail === "object" &&
+    !Array.isArray(payload.detail)
+      ? (payload.detail as Record<string, unknown>)
+      : undefined;
+  const detailNestedError =
+    detailObj?.error &&
+    typeof detailObj.error === "object" &&
+    !Array.isArray(detailObj.error)
+      ? (detailObj.error as Record<string, unknown>)
+      : undefined;
   const code =
     errorObj?.code ??
     errorStr ??
+    (typeof payload?.code === "string" ? payload.code.trim() : undefined) ??
+    (typeof detailNestedError?.code === "string"
+      ? detailNestedError.code.trim()
+      : undefined) ??
+    (typeof detailObj?.code === "string" ? detailObj.code.trim() : undefined) ??
     (httpStatus === 401
       ? "UNAUTHORIZED"
       : httpStatus === 404
@@ -312,17 +484,39 @@ function failureFromPayload(
       code === "NEEDS_CLARIFICATION" ||
       Boolean(missing?.length));
 
-  const detailText = extractDetailText(payload?.detail);
+  const stockDetails =
+    code === "INSUFFICIENT_STOCK"
+      ? parseInsufficientStockDetails(
+          errorObj?.details ??
+            payload?.details ??
+            detailNestedError?.details ??
+            detailObj?.details,
+        )
+      : undefined;
+
+  const detailText =
+    extractDetailText(payload?.detail) ??
+    (typeof detailNestedError?.message === "string" &&
+    detailNestedError.message.trim()
+      ? detailNestedError.message.trim()
+      : typeof detailObj?.message === "string" && detailObj.message.trim()
+        ? detailObj.message.trim()
+        : undefined);
   const rawMessage = payload?.message || errorObj?.message || detailText;
   const isGenericNotFound =
     httpStatus === 404 &&
     typeof rawMessage === "string" &&
     rawMessage.trim().toLowerCase() === "not found";
 
+  const stockFallbackMessage = stockDetails
+    ? `Only ${stockDetails.available} ${stockDetails.item} in stock, but this sale is for ${stockDetails.requested}.`
+    : undefined;
+
   const message =
     (isGenericNotFound && options?.notFoundMessage
       ? options.notFoundMessage
       : rawMessage) ||
+    stockFallbackMessage ||
     (httpStatus === 404
       ? options?.notFoundMessage ??
         "Requested API endpoint was not found (404)."
@@ -341,6 +535,7 @@ function failureFromPayload(
     ...(retryAfterSeconds !== undefined
       ? { retry_after_seconds: retryAfterSeconds }
       : {}),
+    ...(stockDetails ? { details: stockDetails } : {}),
     status: httpStatus,
   };
 }
@@ -653,6 +848,21 @@ export async function interpretText(
     };
     return { ok: true, data: sanitized, status: response.status };
   }
+  if (body.type === "update_event") {
+    const trimmedMessage =
+      typeof body.message === "string" && body.message.trim()
+        ? body.message.trim()
+        : undefined;
+    const sanitized: InterpretationResult = {
+      type: "update_event",
+      event_id: body.event_id.trim(),
+      event_type: body.event_type,
+      data: { ...body.data },
+      changes: sanitizeEventChanges(body.changes),
+      ...(trimmedMessage ? { message: trimmedMessage } : {}),
+    };
+    return { ok: true, data: sanitized, status: response.status };
+  }
   return { ok: true, data: body, status: response.status };
 }
 
@@ -694,6 +904,7 @@ export async function createEvent(
     timeoutMs?: number;
     signal?: AbortSignal;
     idempotencyKey?: string;
+    allowOversell?: boolean;
   },
 ): Promise<ApiResult<CreateEventSuccess>> {
   const headers = new Headers(initHeaders);
@@ -702,8 +913,12 @@ export async function createEvent(
     headers.set("Idempotency-Key", trimmedKey);
   }
 
+  const path = options?.allowOversell
+    ? "/api/v1/events?allow_oversell=true"
+    : "/api/v1/events";
+
   const result = await request(
-    "/api/v1/events",
+    path,
     {
       method: "POST",
       body: JSON.stringify(payload),
@@ -987,6 +1202,7 @@ export async function updateEvent(
   options?: {
     timeoutMs?: number;
     signal?: AbortSignal;
+    allowOversell?: boolean;
   },
 ): Promise<ApiResult<UpdateEventSuccess>> {
   const trimmedId = id.trim();
@@ -1000,8 +1216,13 @@ export async function updateEvent(
     };
   }
 
+  const basePath = `/api/v1/events/${encodeURIComponent(trimmedId)}`;
+  const path = options?.allowOversell
+    ? `${basePath}?allow_oversell=true`
+    : basePath;
+
   const result = await request(
-    `/api/v1/events/${encodeURIComponent(trimmedId)}`,
+    path,
     {
       method: "PATCH",
       body: JSON.stringify({ data }),
