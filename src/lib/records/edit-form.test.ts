@@ -1,0 +1,306 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  createEditFormValues,
+  extractRecordAmount,
+  extractRecordDate,
+  extractRecordSecondaryDetail,
+  formatRecordPrimaryLabel,
+  formatRecordQuantity,
+  validateAndBuildEventData,
+} from "./edit-form";
+import type { EventRecord } from "@/lib/api/types";
+
+test("createEditFormValues pre-fills fields for each event type", () => {
+  const saleValues = createEditFormValues("sale", {
+    item: "shirts",
+    quantity: 3,
+    amount: 900,
+    currency: "etb",
+    customer: "Hana",
+    date: "2026-10-08",
+  });
+  assert.equal(saleValues.item, "shirts");
+  assert.equal(saleValues.quantity, "3");
+  assert.equal(saleValues.amount, "900");
+  assert.equal(saleValues.currency, "ETB");
+  assert.equal(saleValues.customer, "Hana");
+  assert.equal(saleValues.date, "2026-10-08");
+
+  const debtValues = createEditFormValues("customer_debt", {
+    customer: "Abebe",
+    amount: 1200,
+    direction: "owed_by_business",
+  });
+  assert.equal(debtValues.customer, "Abebe");
+  assert.equal(debtValues.direction, "owed_by_business");
+  assert.equal(debtValues.currency, "ETB");
+
+  const adjValues = createEditFormValues("inventory_adjustment", {
+    item: "hats",
+    quantity: -2,
+    reason: "damaged",
+    date: "2026-10-07",
+  });
+  assert.equal(adjValues.item, "hats");
+  assert.equal(adjValues.quantity, "-2");
+  assert.equal(adjValues.reason, "damaged");
+  assert.equal(adjValues.currency, "");
+});
+
+test("validateAndBuildEventData preserves unknown keys and clears removed optional fields without mutating original", () => {
+  const original: Record<string, unknown> = {
+    item: "cotton shirts",
+    quantity: 2,
+    amount: 900,
+    currency: "ETB",
+    customer: "Abebe",
+    unit: "pcs",
+    custom_source: "voice",
+    date: "2026-10-08",
+  };
+
+  const formValues = createEditFormValues("sale", original);
+  formValues.quantity = "5";
+  formValues.amount = "2250";
+  formValues.currency = "usd";
+  formValues.customer = "   ";
+  formValues.date = "";
+
+  const built = validateAndBuildEventData("sale", formValues, original);
+  assert.equal(built.ok, true);
+  if (built.ok) {
+    assert.deepEqual(built.data, {
+      item: "cotton shirts",
+      quantity: 5,
+      amount: 2250,
+      currency: "USD",
+      unit: "pcs",
+      custom_source: "voice",
+    });
+    assert.equal("customer" in built.data, false);
+    assert.equal("date" in built.data, false);
+  }
+  // Original object must remain untouched
+  assert.equal(original.customer, "Abebe");
+  assert.equal(original.quantity, 2);
+});
+
+test("validateAndBuildEventData builds valid purchase, expense, customer_debt, and inventory_adjustment payloads", () => {
+  const purchase = validateAndBuildEventData(
+    "purchase",
+    {
+      ...createEditFormValues("purchase", { unit: "pairs" }),
+      item: "shoes",
+      quantity: "10",
+      amount: "15000",
+      currency: "etb",
+      supplier: "Merkato",
+      date: "2026-10-07",
+    },
+    { unit: "pairs" },
+  );
+  assert.equal(purchase.ok, true);
+  if (purchase.ok) {
+    assert.deepEqual(purchase.data, {
+      item: "shoes",
+      quantity: 10,
+      amount: 15000,
+      currency: "ETB",
+      supplier: "Merkato",
+      date: "2026-10-07",
+      unit: "pairs",
+    });
+  }
+
+  const expense = validateAndBuildEventData(
+    "expense",
+    {
+      ...createEditFormValues("expense", {}),
+      description: "Transport",
+      category: "logistics",
+      amount: "250.5",
+      currency: "ETB",
+      date: "2026-10-08",
+    },
+    { receipt_no: "R-12" },
+  );
+  assert.equal(expense.ok, true);
+  if (expense.ok) {
+    assert.deepEqual(expense.data, {
+      description: "Transport",
+      category: "logistics",
+      amount: 250.5,
+      currency: "ETB",
+      date: "2026-10-08",
+      receipt_no: "R-12",
+    });
+  }
+
+  const debt = validateAndBuildEventData(
+    "customer_debt",
+    {
+      ...createEditFormValues("customer_debt", {}),
+      customer: "Tigist",
+      amount: "500",
+      direction: "owed_to_business",
+      currency: "ETB",
+      date: "2026-10-08",
+    },
+    {},
+  );
+  assert.equal(debt.ok, true);
+  if (debt.ok) {
+    assert.deepEqual(debt.data, {
+      customer: "Tigist",
+      amount: 500,
+      direction: "owed_to_business",
+      currency: "ETB",
+      date: "2026-10-08",
+    });
+  }
+
+  const adjNeg = validateAndBuildEventData(
+    "inventory_adjustment",
+    {
+      ...createEditFormValues("inventory_adjustment", {}),
+      item: "shirts",
+      quantity: "-3",
+      reason: "damaged",
+      date: "2026-10-08",
+    },
+    { unit: "pcs" },
+  );
+  assert.equal(adjNeg.ok, true);
+  if (adjNeg.ok) {
+    assert.deepEqual(adjNeg.data, {
+      item: "shirts",
+      quantity: -3,
+      reason: "damaged",
+      date: "2026-10-08",
+      unit: "pcs",
+    });
+  }
+});
+
+test("validateAndBuildEventData rejects empty fields, Infinity, negative/zero numbers, bad currency, and bad date", () => {
+  const baseSale = createEditFormValues("sale", {
+    item: "shirts",
+    quantity: 3,
+    amount: 900,
+    currency: "ETB",
+    date: "2026-10-08",
+  });
+
+  // Empty item
+  const emptyItem = validateAndBuildEventData("sale", { ...baseSale, item: "   " }, {});
+  assert.equal(emptyItem.ok, false);
+  if (!emptyItem.ok) assert.equal(emptyItem.error.field, "item");
+
+  // Infinity / -Infinity / NaN / negative / zero quantity
+  for (const badQty of ["", "0", "-2", "Infinity", "-Infinity", "NaN", "abc"]) {
+    const res = validateAndBuildEventData("sale", { ...baseSale, quantity: badQty }, {});
+    assert.equal(res.ok, false, `Expected failure for sale quantity=${badQty}`);
+    if (!res.ok) assert.equal(res.error.field, "quantity");
+  }
+
+  // Infinity / negative / zero amount
+  for (const badAmount of ["", "0", "-100", "Infinity", "-Infinity", "NaN"]) {
+    const res = validateAndBuildEventData("sale", { ...baseSale, amount: badAmount }, {});
+    assert.equal(res.ok, false, `Expected failure for sale amount=${badAmount}`);
+    if (!res.ok) assert.equal(res.error.field, "amount");
+  }
+
+  // Invalid 3-letter currency
+  for (const badCurrency of ["", "ET", "ETBB", "123", "E$B"]) {
+    const res = validateAndBuildEventData(
+      "sale",
+      { ...baseSale, currency: badCurrency },
+      {},
+    );
+    assert.equal(res.ok, false, `Expected failure for currency=${badCurrency}`);
+    if (!res.ok) assert.equal(res.error.field, "currency");
+  }
+
+  // Invalid date
+  const badDate = validateAndBuildEventData(
+    "sale",
+    { ...baseSale, date: "2026-02-30" },
+    {},
+  );
+  assert.equal(badDate.ok, false);
+  if (!badDate.ok) assert.equal(badDate.error.field, "date");
+
+  // Inventory adjustment rejects 0, Infinity, and empty reason
+  const baseAdj = createEditFormValues("inventory_adjustment", {
+    item: "shirts",
+    quantity: -2,
+    reason: "damaged",
+  });
+  for (const badQty of ["", "0", "Infinity", "-Infinity"]) {
+    const res = validateAndBuildEventData(
+      "inventory_adjustment",
+      { ...baseAdj, quantity: badQty },
+      {},
+    );
+    assert.equal(res.ok, false, `Expected failure for adjustment quantity=${badQty}`);
+  }
+  const emptyReason = validateAndBuildEventData(
+    "inventory_adjustment",
+    { ...baseAdj, reason: "  " },
+    {},
+  );
+  assert.equal(emptyReason.ok, false);
+  if (!emptyReason.ok) assert.equal(emptyReason.error.field, "reason");
+
+  // Customer debt rejects invalid direction
+  const badDirection = validateAndBuildEventData(
+    "customer_debt",
+    {
+      ...createEditFormValues("customer_debt", {
+        customer: "Hana",
+        amount: 500,
+        currency: "ETB",
+      }),
+      direction: "unknown",
+    },
+    {},
+  );
+  assert.equal(badDirection.ok, false);
+  if (!badDirection.ok) assert.equal(badDirection.error.field, "direction");
+});
+
+test("record display helpers extract primary label, secondary detail, quantity, amount, and date", () => {
+  const saleRecord: EventRecord = {
+    id: "evt_1",
+    event_type: "sale",
+    data: {
+      item: "shirts",
+      quantity: 3,
+      unit: "pcs",
+      amount: 900,
+      currency: "ETB",
+      customer: "Hana",
+      date: "2026-10-08",
+    },
+    created_at: "2026-10-08T10:00:00Z",
+  };
+  assert.equal(formatRecordPrimaryLabel(saleRecord), "shirts");
+  assert.deepEqual(extractRecordSecondaryDetail(saleRecord), {
+    kind: "customer",
+    value: "Hana",
+  });
+  assert.equal(formatRecordQuantity(saleRecord), "3 pcs");
+  assert.deepEqual(extractRecordAmount(saleRecord), { amount: 900, currency: "ETB" });
+  assert.equal(extractRecordDate(saleRecord), "2026-10-08");
+
+  const adjRecord: EventRecord = {
+    id: "evt_2",
+    event_type: "inventory_adjustment",
+    data: { item: "shoes", quantity: 5, reason: "recount" },
+    created_at: "2026-10-07T09:00:00Z",
+  };
+  assert.equal(formatRecordQuantity(adjRecord), "+5");
+  assert.equal(extractRecordAmount(adjRecord), null);
+  assert.equal(extractRecordDate(adjRecord), "2026-10-07");
+});

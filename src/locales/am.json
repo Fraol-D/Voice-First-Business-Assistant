@@ -284,5 +284,100 @@
       "network": "የወደ ጽሑፍ አገልግሎቱን ማግኘት አልተቻለም። ግንኙነትዎን ያረጋግጡ ወይም መልእክትዎን ይጻፉ።",
       "failed": "የድምፅ ወደ ጽሑፍ መቀየር አልተሳካም። እባክዎ መልእክትዎን ይጻፉ።"
     }
+  },
+  "records": {
+    "title": "የንግድ መዝገቦች",
+    "subtitle": "የተመዘገቡ ግብይቶችን ይመልከቱ፣ ያጣሩ፣ ያስተካክሉ ወይም ይሰርዙ።",
+    "manageRecords": "መዝገቦችን ያስተዳድሩ",
+    "filters": {
+      "type": "አይነት",
+      "all": "ሁሉም",
+      "sale": "ሽያጮች",
+      "purchase": "ግዢዎች",
+      "expense": "ወጪዎች",
+      "customer_debt": "ዕዳዎች",
+      "inventory_adjustment": "የክምችት ማስተካከያዎች",
+      "startDate": "መጀመሪያ ቀን",
+      "endDate": "መጨረሻ ቀን",
+      "clear": "ማጣሪያዎችን አጽዳ"
+    },
+    "columns": {
+      "type": "አይነት",
+      "details": "ዕቃ / ዝርዝር",
+      "quantity": "ብዛት",
+      "amount": "መጠን",
+      "date": "ቀን",
+      "actions": "ተግባራት"
+    },
+    "badges": {
+      "sale": "ሽያጭ",
+      "purchase": "ግዢ",
+      "expense": "ወጪ",
+      "customer_debt": "ዕዳ",
+      "inventory_adjustment": "ማስተካከያ"
+    },
+    "details": {
+      "customer": "ደንበኛ፦ {value}",
+      "supplier": "አቅራቢ፦ {value}",
+      "category": "ምድብ፦ {value}",
+      "reason": "ምክንያት፦ {value}"
+    },
+    "actions": {
+      "edit": "አስተካክል",
+      "delete": "ሰርዝ",
+      "retry": "እንደገና ሞክር",
+      "previous": "ቀዳሚ",
+      "next": "ቀጣይ"
+    },
+    "pagination": {
+      "summary": "{start}–{end} ከ {total}",
+      "empty": "0 ከ 0"
+    },
+    "empty": {
+      "title": "ምንም መዝገብ አልተገኘም",
+      "subtitle": "በረዳቱ ውስጥ የተመዘገቡ ግብይቶች እዚህ ይታያሉ፤ ማስተካከል ወይም መሰረዝ ይችላሉ።",
+      "filteredSubtitle": "ከተመረጠው አይነት ወይም የቀን ገደብ ጋር የሚዛመድ መዝገብ የለም።"
+    },
+    "error": {
+      "loadFailed": "መዝገቦችን መጫን አልተቻለም። እባክዎ እንደገና ይሞክሩ።"
+    },
+    "editModal": {
+      "badge": "መዝገብ አስተካክል",
+      "title": "{type}ን ያዘምኑ",
+      "close": "የማስተካከያ መስኮቱን ዝጋ",
+      "currency": "የገንዘብ አይነት (ባለ 3 ፊደል ኮድ)",
+      "currencyPlaceholder": "ለምሳሌ፦ ETB",
+      "amount": "መጠን",
+      "date": "ቀን",
+      "save": "ለውጦችን አስቀምጥ",
+      "saving": "በማስቀመጥ ላይ…",
+      "cancel": "ሰርዝ"
+    },
+    "deleteDialog": {
+      "badge": "መዝገብ ሰርዝ",
+      "title": "ይህ መዝገብ ይሰረዝ?",
+      "description": "ይህ መዝገቡን ከሂሳብዎ ያስወግዳል እንዲሁም የዳሽቦርድ አኃዞችዎን እንደገና ያሰላል።",
+      "confirm": "መዝገቡን ሰርዝ",
+      "deleting": "በመሰረዝ ላይ…",
+      "cancel": "ሰርዝ"
+    },
+    "validation": {
+      "invalidCurrency": "የገንዘብ አይነት ባለ 3 ፊደል ኮድ መሆን አለበት (ለምሳሌ፦ ETB, USD)።",
+      "invalidDate": "ቀኑ ትክክለኛ YYYY-MM-DD መሆን አለበት።",
+      "invalidStart": "የመጀመሪያ ቀን ትክክለኛ ቀን መሆን አለበት።",
+      "invalidEnd": "የመጨረሻ ቀን ትክክለኛ ቀን መሆን አለበት።",
+      "startAfterEnd": "የመጀመሪያ ቀን ከመጨረሻ ቀን በፊት ወይም እኩል መሆን አለበት።"
+    },
+    "undo": {
+      "button": "ቀልብስ",
+      "undoing": "በመቀልበስ ላይ…",
+      "undoneBadge": "ተቀልብሷል",
+      "undoneNote": "ይህ መዝገብ ተወግዷል።",
+      "errorFallback": "ይህን መዝገብ መቀልበስ አልተቻለም። እባክዎ እንደገና ይሞክሩ።"
+    },
+    "feedback": {
+      "updated": "መዝገቡ ተዘምኗል።",
+      "deleted": "መዝገቡ ተሰርዟል።"
+    }
   }
 }

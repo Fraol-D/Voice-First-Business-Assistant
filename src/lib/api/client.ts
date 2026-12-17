@@ -9,12 +9,19 @@ import type {
   CreateEventRequest,
   CreateEventSuccess,
   DashboardResponse,
+  DeleteEventSuccess,
+  EventRecord,
+  GetEventSuccess,
   HealthSuccess,
   InterpretContext,
   InterpretationResult,
+  ListEventsFilters,
+  ListEventsSuccess,
   QueryRequest,
   QuerySuccess,
+  UpdateEventSuccess,
 } from "@/lib/api/types";
+import { buildEventsQueryString } from "@/lib/records/query";
 
 /**
  * Retrieves the current Supabase session JWT in the browser and formats
@@ -136,12 +143,13 @@ const AI_CONNECTIVITY_MESSAGE =
 
 const AUTH_REQUIRED_MESSAGE =
   "Authentication required. Please sign in to continue.";
+const RECORD_NOT_FOUND_MESSAGE = "Record not found.";
 
 type ErrorPayload = {
   success?: boolean;
   status?: string;
   message?: string;
-  detail?: string;
+  detail?: unknown;
   missing_fields?: unknown;
   options?: unknown;
   reply_kind?: unknown;
@@ -211,12 +219,56 @@ function isInterpretationResult(value: unknown): value is InterpretationResult {
   return false;
 }
 
+function extractDetailText(detail: unknown): string | undefined {
+  if (typeof detail === "string" && detail.trim()) {
+    return detail.trim();
+  }
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((entry) => {
+        if (typeof entry === "string" && entry.trim()) return entry.trim();
+        if (
+          entry &&
+          typeof entry === "object" &&
+          typeof (entry as { msg?: unknown }).msg === "string"
+        ) {
+          return (entry as { msg: string }).msg.trim();
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (messages.length > 0) {
+      return messages.join("; ");
+    }
+  }
+  return undefined;
+}
+
+function isEventRecordObject(value: unknown): value is EventRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.id === "string" &&
+    record.id.trim().length > 0 &&
+    typeof record.event_type === "string" &&
+    record.event_type.trim().length > 0 &&
+    Boolean(
+      record.data &&
+        typeof record.data === "object" &&
+        !Array.isArray(record.data),
+    )
+  );
+}
+
 function failureFromPayload(
   payload: ErrorPayload | null,
   httpStatus: number,
+  options?: { notFoundMessage?: string },
 ): ApiFailure {
   const missing = asStringArray(payload?.missing_fields);
-  const options = asStringArray(payload?.options);
+  const replyOptions = asStringArray(payload?.options);
   const replyKind = parseReplyKind(payload?.reply_kind);
   const code =
     payload?.error?.code ??
@@ -233,17 +285,20 @@ function failureFromPayload(
       code === "NEEDS_CLARIFICATION" ||
       Boolean(missing?.length));
 
-  const detailText =
-    typeof payload?.detail === "string" && payload.detail.trim()
-      ? payload.detail
-      : undefined;
+  const detailText = extractDetailText(payload?.detail);
+  const rawMessage = payload?.message || payload?.error?.message || detailText;
+  const isGenericNotFound =
+    httpStatus === 404 &&
+    typeof rawMessage === "string" &&
+    rawMessage.trim().toLowerCase() === "not found";
 
   const message =
-    payload?.message ||
-    payload?.error?.message ||
-    detailText ||
+    (isGenericNotFound && options?.notFoundMessage
+      ? options.notFoundMessage
+      : rawMessage) ||
     (httpStatus === 404
-      ? "Requested API endpoint was not found (404)."
+      ? options?.notFoundMessage ??
+        "Requested API endpoint was not found (404)."
       : httpStatus === 409
         ? IDEMPOTENCY_CONFLICT_MESSAGE
         : "The business service could not complete this request.");
@@ -254,7 +309,7 @@ function failureFromPayload(
     message,
     code,
     missing_fields: missing,
-    ...(options ? { options } : {}),
+    ...(replyOptions ? { options: replyOptions } : {}),
     ...(replyKind ? { reply_kind: replyKind } : {}),
     status: httpStatus,
   };
@@ -706,6 +761,287 @@ export async function getDashboardSummary(
   return {
     ok: true,
     data: parsed as DashboardResponse,
+    status: response.status,
+  };
+}
+
+export async function listEvents(
+  filters?: ListEventsFilters,
+  initHeaders?: HeadersInit,
+  options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<ApiResult<ListEventsSuccess>> {
+  const queryString = buildEventsQueryString(filters);
+  const result = await request(
+    `/api/v1/events${queryString}`,
+    {
+      method: "GET",
+      headers: initHeaders,
+      signal: options?.signal,
+    },
+    {
+      requiresAuth: true,
+      timeoutMs: options?.timeoutMs,
+    },
+  );
+  if ("ok" in result) {
+    return result;
+  }
+
+  const { response, body } = result;
+  const parsed = (body ?? {}) as ErrorPayload & {
+    items?: unknown;
+    total?: unknown;
+    limit?: unknown;
+    offset?: unknown;
+  };
+
+  if (!response.ok || parsed.success === false) {
+    return failureFromPayload(parsed, response.status);
+  }
+
+  if (
+    parsed.success !== true ||
+    !Array.isArray(parsed.items) ||
+    !parsed.items.every(isEventRecordObject) ||
+    typeof parsed.total !== "number" ||
+    !Number.isFinite(parsed.total) ||
+    typeof parsed.limit !== "number" ||
+    !Number.isFinite(parsed.limit) ||
+    typeof parsed.offset !== "number" ||
+    !Number.isFinite(parsed.offset)
+  ) {
+    return {
+      ok: false,
+      kind: "error",
+      message: "The business service returned an unexpected records response.",
+      status: response.status,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      success: true,
+      items: parsed.items,
+      total: parsed.total,
+      limit: parsed.limit,
+      offset: parsed.offset,
+    },
+    status: response.status,
+  };
+}
+
+export async function getEvent(
+  id: string,
+  initHeaders?: HeadersInit,
+  options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<ApiResult<GetEventSuccess>> {
+  const trimmedId = id.trim();
+  if (!trimmedId) {
+    return {
+      ok: false,
+      kind: "error",
+      code: "VALIDATION_ERROR",
+      message: "Record ID is required.",
+      status: 400,
+    };
+  }
+
+  const result = await request(
+    `/api/v1/events/${encodeURIComponent(trimmedId)}`,
+    {
+      method: "GET",
+      headers: initHeaders,
+      signal: options?.signal,
+    },
+    {
+      requiresAuth: true,
+      timeoutMs: options?.timeoutMs,
+    },
+  );
+  if ("ok" in result) {
+    return result;
+  }
+
+  const { response, body } = result;
+  const parsed = (body ?? {}) as ErrorPayload & {
+    event?: unknown;
+  };
+
+  if (!response.ok || parsed.success === false) {
+    return failureFromPayload(parsed, response.status, {
+      notFoundMessage: RECORD_NOT_FOUND_MESSAGE,
+    });
+  }
+
+  if (parsed.success !== true || !isEventRecordObject(parsed.event)) {
+    return {
+      ok: false,
+      kind: "error",
+      message: "The business service returned an unexpected record response.",
+      status: response.status,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      success: true,
+      event: parsed.event,
+    },
+    status: response.status,
+  };
+}
+
+export async function updateEvent(
+  id: string,
+  data: Record<string, unknown>,
+  initHeaders?: HeadersInit,
+  options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<ApiResult<UpdateEventSuccess>> {
+  const trimmedId = id.trim();
+  if (!trimmedId) {
+    return {
+      ok: false,
+      kind: "error",
+      code: "VALIDATION_ERROR",
+      message: "Record ID is required.",
+      status: 400,
+    };
+  }
+
+  const result = await request(
+    `/api/v1/events/${encodeURIComponent(trimmedId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ data }),
+      headers: initHeaders,
+      signal: options?.signal,
+    },
+    {
+      requiresAuth: true,
+      timeoutMs: options?.timeoutMs,
+    },
+  );
+  if ("ok" in result) {
+    return result;
+  }
+
+  const { response, body } = result;
+  const parsed = (body ?? {}) as ErrorPayload & {
+    event?: unknown;
+    message?: unknown;
+  };
+
+  if (!response.ok || parsed.success === false) {
+    return failureFromPayload(parsed, response.status, {
+      notFoundMessage: RECORD_NOT_FOUND_MESSAGE,
+    });
+  }
+
+  if (
+    parsed.success !== true ||
+    !isEventRecordObject(parsed.event) ||
+    typeof parsed.message !== "string"
+  ) {
+    return {
+      ok: false,
+      kind: "error",
+      message: "The business service returned an unexpected update response.",
+      status: response.status,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      success: true,
+      event: parsed.event,
+      message: parsed.message,
+    },
+    status: response.status,
+  };
+}
+
+export async function deleteEvent(
+  id: string,
+  initHeaders?: HeadersInit,
+  options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<ApiResult<DeleteEventSuccess>> {
+  const trimmedId = id.trim();
+  if (!trimmedId) {
+    return {
+      ok: false,
+      kind: "error",
+      code: "VALIDATION_ERROR",
+      message: "Record ID is required.",
+      status: 400,
+    };
+  }
+
+  const result = await request(
+    `/api/v1/events/${encodeURIComponent(trimmedId)}`,
+    {
+      method: "DELETE",
+      headers: initHeaders,
+      signal: options?.signal,
+    },
+    {
+      requiresAuth: true,
+      timeoutMs: options?.timeoutMs,
+    },
+  );
+  if ("ok" in result) {
+    return result;
+  }
+
+  const { response, body } = result;
+  const parsed = (body ?? {}) as ErrorPayload & {
+    event_id?: unknown;
+    deleted_at?: unknown;
+    message?: unknown;
+  };
+
+  if (!response.ok || parsed.success === false) {
+    return failureFromPayload(parsed, response.status, {
+      notFoundMessage: RECORD_NOT_FOUND_MESSAGE,
+    });
+  }
+
+  if (
+    parsed.success !== true ||
+    typeof parsed.event_id !== "string" ||
+    typeof parsed.deleted_at !== "string" ||
+    typeof parsed.message !== "string"
+  ) {
+    return {
+      ok: false,
+      kind: "error",
+      message: "The business service returned an unexpected delete response.",
+      status: response.status,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      success: true,
+      event_id: parsed.event_id,
+      deleted_at: parsed.deleted_at,
+      message: parsed.message,
+    },
     status: response.status,
   };
 }

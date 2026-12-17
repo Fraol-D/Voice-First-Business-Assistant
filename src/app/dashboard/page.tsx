@@ -12,8 +12,11 @@ import {
 } from "@/lib/dashboard/helpers";
 import { formatAmount } from "@/lib/format";
 import { MeriLogo } from "@/components/landing/meri-logo";
+import { LanguageSwitcher } from "@/components/language-switcher";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { AuthenticatedBottomNav } from "@/components/navigation/authenticated-bottom-nav";
+import { RecordsSection } from "@/components/records/records-section";
+import { useTranslation } from "@/lib/i18n";
 
 const DEMO_PREVIEW_DATA: DashboardResponse = {
   sales_today: { amount: 3450, currency: "ETB", count: 8 },
@@ -136,6 +139,7 @@ function getEventTypeBadge(type: string): { label: string; className: string } {
 
 export default function DashboardPage() {
   const { user, isLoading: authLoading, isConfigured } = useAuth();
+  const { t } = useTranslation();
   const router = useRouter();
 
   const [dashboardData, setDashboardData] = useState<DashboardResponse | null>(null);
@@ -143,6 +147,7 @@ export default function DashboardPage() {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
   const [previewMode, setPreviewMode] = useState(false);
+  const [recordsRefreshToken, setRecordsRefreshToken] = useState(0);
 
   const fetchDashboardData = useCallback(async () => {
     if (!user) {
@@ -420,7 +425,10 @@ export default function DashboardPage() {
             {!previewMode && (
               <button
                 type="button"
-                onClick={fetchDashboardData}
+                onClick={() => {
+                  void fetchDashboardData();
+                  setRecordsRefreshToken((n) => n + 1);
+                }}
                 disabled={isFetching}
                 aria-label="Refresh dashboard metrics"
                 title="Refresh metrics"
@@ -451,6 +459,7 @@ export default function DashboardPage() {
               Assistant
             </Link>
 
+            <LanguageSwitcher variant="compact" />
             <ThemeToggle />
 
             {/* Profile & Settings Link */}
@@ -1171,10 +1180,13 @@ export default function DashboardPage() {
               )}
             </div>
 
-            <div className="pt-4 border-t border-border/60 flex items-center justify-between mt-4">
-              <span className="text-xs text-muted">
-                Need to record a new transaction?
-              </span>
+            <div className="pt-4 border-t border-border/60 flex flex-wrap items-center justify-between gap-2 mt-4">
+              <a
+                href="#records"
+                className="text-xs font-semibold text-accent hover:underline"
+              >
+                {t("records.manageRecords")} &darr;
+              </a>
               <Link
                 href="/assistant"
                 className="inline-flex items-center justify-center rounded-full bg-surface hover:bg-surface-strong border border-border px-3.5 py-1.5 text-xs font-semibold text-foreground hover:text-accent transition-colors"
@@ -1184,6 +1196,14 @@ export default function DashboardPage() {
             </div>
           </section>
         </div>
+
+        {/* Business Records Management Section */}
+        <RecordsSection
+          enabled={Boolean(user)}
+          previewMode={previewMode}
+          refreshToken={recordsRefreshToken}
+          onRecordsMutated={fetchDashboardData}
+        />
       </main>
 
       {/* Persistent Mobile Bottom Navigation */}
