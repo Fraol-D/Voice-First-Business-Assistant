@@ -94,6 +94,13 @@ export type UpdateEventInterpretationResult = {
   message?: string;
 };
 
+export interface BulkDeleteInterpretationResult {
+  type: "bulk_delete";
+  scope: string;
+  event_types?: EventType[] | null;
+  confirmed: boolean;
+}
+
 export type InterpretationResult =
   | {
       type: "create_event";
@@ -101,6 +108,7 @@ export type InterpretationResult =
       data: InterpretationEventData;
     }
   | UpdateEventInterpretationResult
+  | BulkDeleteInterpretationResult
   | {
       type: "query";
       query: string;
@@ -160,6 +168,19 @@ export type DeleteEventSuccess = {
   deleted_at: string;
   message: string;
 };
+
+export interface BulkDeleteEventsRequest {
+  confirm: boolean;
+  types?: EventType[] | null;
+}
+
+export interface BulkDeleteEventsResponse {
+  success: boolean;
+  deleted_count: number;
+  types?: string[] | null;
+  deleted_at?: string | null;
+  message: string;
+}
 
 export type CreateEventSuccess = {
   success: true;

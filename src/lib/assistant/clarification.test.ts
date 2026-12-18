@@ -20,6 +20,9 @@ import {
   eventDataForConfirmation,
   extractDashboardInventoryItems,
   extractEventItemName,
+  formatBulkDeleteConfirmationQuestion,
+  inferBulkDeleteScope,
+  isBulkDeleteConfirmationClarification,
   isCancelCommand,
   isInformationalReply,
   isScopeAnswer,
@@ -2120,4 +2123,272 @@ test("container unit quantity clarifications keep count and record-as answers at
       assert.equal(prepared.text, tx, tx);
     }
   }
+});
+
+test("resolveAssistantTurn resolves bulk_delete results with scope, eventTypes, and confirmed flag and clears pending", () => {
+  const session: Session = { pending: null };
+  const bulkClarification: Extract<
+    InterpretationResult,
+    { type: "clarification" }
+  > = {
+    type: "clarification",
+    question:
+      "Are you sure you want to delete all sales records? Reply 'Yes, delete all sales' to confirm.",
+    missing_fields: ["bulk_delete_confirmation"],
+    options: ["Yes, delete all sales", "Cancel"],
+  };
+
+  turn(session, "wipe all my sales", bulkClarification);
+  assert.ok(session.pending);
+  assert.equal(isBulkDeleteConfirmationClarification(session.pending!), true);
+
+  const confirmed = turn(session, "Yes, delete all sales", {
+    type: "bulk_delete",
+    scope: "sale",
+    event_types: ["sale"],
+    confirmed: true,
+  });
+
+  assert.equal(confirmed.prepared.abandonedPending, false);
+  assert.equal(confirmed.prepared.cancelledPending, false);
+  assert.equal(confirmed.resolution.action, "bulk_delete");
+  assert.equal(session.pending, null);
+  if (confirmed.resolution.action === "bulk_delete") {
+    assert.equal(confirmed.resolution.scope, "sale");
+    assert.deepEqual(confirmed.resolution.eventTypes, ["sale"]);
+    assert.equal(confirmed.resolution.confirmed, true);
+  }
+
+  const allConfirmed = resolveAssistantTurn({
+    userText: "Yes, delete all",
+    continues: null,
+    interpretation: {
+      type: "bulk_delete",
+      scope: "all",
+      event_types: null,
+      confirmed: true,
+    },
+  });
+  assert.deepEqual(allConfirmed, {
+    action: "bulk_delete",
+    scope: "all",
+    eventTypes: null,
+    confirmed: true,
+  });
+
+  const unconfirmed = resolveAssistantTurn({
+    userText: "No",
+    continues: null,
+    interpretation: {
+      type: "bulk_delete",
+      scope: "all",
+      confirmed: false,
+    },
+  });
+  assert.deepEqual(unconfirmed, {
+    action: "bulk_delete",
+    scope: "all",
+    eventTypes: null,
+    confirmed: false,
+  });
+});
+
+test("prepareInterpretationRequest keeps confirmation and decline replies attached to pending bulk_delete_confirmation", () => {
+  const pendingBulk: PendingClarification = {
+    originalText: "delete all my records",
+    question:
+      "Are you sure you want to delete all your records? Reply 'Yes, delete all' to confirm.",
+    missingFields: ["bulk_delete_confirmation"],
+    priorAnswers: [],
+  };
+
+  const attachedReplies = [
+    "Yes, delete all",
+    "Yes, delete all sales",
+    "Yes",
+    "Confirm",
+    "አዎ",
+    "No",
+    "Nope",
+    "Never mind",
+    "Nevermind",
+    "Keep them",
+    "Cancel",
+    "Abort",
+    "Don't",
+    "አይ",
+    "ተወው",
+  ];
+
+  for (const reply of attachedReplies) {
+    assert.equal(
+      isUnrelatedToPending(reply, pendingBulk),
+      false,
+      `expected attached reply: "${reply}"`,
+    );
+    const prepared = prepareInterpretationRequest(pendingBulk, reply);
+    assert.equal(prepared.abandonedPending, false, reply);
+    assert.equal(prepared.cancelledPending, false, reply);
+    assert.equal(prepared.continues, pendingBulk, reply);
+    assert.match(prepared.text, /Missing fields: bulk_delete_confirmation/);
+    assert.match(
+      prepared.text,
+      new RegExp(
+        `User clarification answer: ${reply.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+      ),
+    );
+  }
+
+  // Unrelated queries / new transactions still break out of bulk_delete_confirmation
+  for (const unrelated of [
+    "How much did I sell today?",
+    "I sold 2 shirts for 400",
+    "hi",
+  ]) {
+    assert.equal(
+      isUnrelatedToPending(unrelated, pendingBulk),
+      true,
+      `expected breakout for: "${unrelated}"`,
+    );
+  }
+});
+
+test("bulk wipe utterances break out of unrelated pending sale and expense clarifications", () => {
+  const pendingSale: PendingClarification = {
+    originalText: "I sold 30 shoes today.",
+    question: "How much was the sale?",
+    missingFields: ["amount"],
+    priorAnswers: [],
+  };
+  const pendingExpense: PendingClarification = {
+    originalText: "I paid for rent",
+    question: "How much was the expense?",
+    missingFields: ["amount"],
+    priorAnswers: [],
+  };
+
+  const bulkWipeUtterances = [
+    "delete all my records",
+    "clear everything",
+    "wipe all my sales",
+    "reset my data",
+    "delete all my expenses",
+    "clear all records",
+    "ሁሉንም መዝገቦች ሰርዝ",
+    "ሁሉንም ሽያጮች አጥፋ",
+  ];
+
+  for (const pending of [pendingSale, pendingExpense]) {
+    for (const utterance of bulkWipeUtterances) {
+      assert.equal(
+        isUnrelatedToPending(utterance, pending),
+        true,
+        `expected breakout for "${utterance}" against "${pending.originalText}"`,
+      );
+      const prepared = prepareInterpretationRequest(pending, utterance);
+      assert.equal(prepared.abandonedPending, true, utterance);
+      assert.equal(prepared.cancelledPending, false, utterance);
+      assert.equal(prepared.continues, null, utterance);
+      assert.equal(prepared.text, utterance, utterance);
+    }
+  }
+});
+
+test("formatBulkDeleteConfirmationQuestion formats exact counts and scopes", () => {
+  const base = "Reply 'Yes, delete all' to confirm.";
+
+  assert.equal(
+    formatBulkDeleteConfirmationQuestion(base, 0),
+    "You currently have 0 active records to delete.",
+  );
+  assert.equal(
+    formatBulkDeleteConfirmationQuestion(base, 0, "sale"),
+    "You currently have 0 active sales records to delete.",
+  );
+  assert.equal(
+    formatBulkDeleteConfirmationQuestion(base, 1),
+    "This will delete 1 active record. Reply 'Yes, delete all' to confirm.",
+  );
+  assert.equal(
+    formatBulkDeleteConfirmationQuestion(base, 1, "sale"),
+    "This will delete 1 active sales record. Reply 'Yes, delete all' to confirm.",
+  );
+  assert.equal(
+    formatBulkDeleteConfirmationQuestion(base, 7),
+    "This will delete 7 active records. Reply 'Yes, delete all' to confirm.",
+  );
+  assert.equal(
+    formatBulkDeleteConfirmationQuestion(
+      "Reply 'Yes, delete all sales' to confirm.",
+      4,
+      "sale",
+    ),
+    "This will delete 4 active sales records. Reply 'Yes, delete all sales' to confirm.",
+  );
+  assert.equal(
+    formatBulkDeleteConfirmationQuestion(base, 3, "expense"),
+    "This will delete 3 active expense records. Reply 'Yes, delete all' to confirm.",
+  );
+});
+
+test("inferBulkDeleteScope infers single event types or all scope across English and Amharic", () => {
+  assert.deepEqual(inferBulkDeleteScope("delete all my records"), {
+    scope: "all",
+  });
+  assert.deepEqual(inferBulkDeleteScope("clear everything"), {
+    scope: "all",
+  });
+  assert.deepEqual(inferBulkDeleteScope("reset my data"), {
+    scope: "all",
+  });
+  assert.deepEqual(
+    inferBulkDeleteScope(
+      "delete all my records",
+      "Are you sure you want to delete all records (sales, expenses, purchases)?",
+    ),
+    { scope: "all" },
+  );
+  assert.deepEqual(inferBulkDeleteScope("wipe all my sales"), {
+    scope: "sale",
+    types: ["sale"],
+  });
+  assert.deepEqual(inferBulkDeleteScope("delete all my expenses"), {
+    scope: "expense",
+    types: ["expense"],
+  });
+  assert.deepEqual(inferBulkDeleteScope("clear all purchases"), {
+    scope: "purchase",
+    types: ["purchase"],
+  });
+  assert.deepEqual(inferBulkDeleteScope("delete all sale returns"), {
+    scope: "sale_return",
+    types: ["sale_return"],
+  });
+  assert.deepEqual(inferBulkDeleteScope("clear all debt payments"), {
+    scope: "debt_payment",
+    types: ["debt_payment"],
+  });
+  assert.deepEqual(inferBulkDeleteScope("delete all customer debts"), {
+    scope: "customer_debt",
+    types: ["customer_debt"],
+  });
+  assert.deepEqual(inferBulkDeleteScope("wipe all inventory adjustments"), {
+    scope: "inventory_adjustment",
+    types: ["inventory_adjustment"],
+  });
+  assert.deepEqual(inferBulkDeleteScope("ሁሉንም ሽያጮች ሰርዝ"), {
+    scope: "sale",
+    types: ["sale"],
+  });
+  assert.deepEqual(inferBulkDeleteScope("ሁሉንም ወጪዎች አጥፋ"), {
+    scope: "expense",
+    types: ["expense"],
+  });
+  assert.deepEqual(inferBulkDeleteScope("ሁሉንም መዝገቦች ሰርዝ"), {
+    scope: "all",
+  });
+  assert.deepEqual(
+    inferBulkDeleteScope("", "Are you sure you want to delete all sales?"),
+    { scope: "sale", types: ["sale"] },
+  );
 });

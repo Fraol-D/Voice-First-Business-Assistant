@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   CREATE_EVENT_TIMEOUT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
+  bulkDeleteEvents,
   createEvent,
   deleteEvent,
   generateIdempotencyKey,
@@ -1816,5 +1817,102 @@ test("interpretText sends context.recent_event and parses update_event and debt_
     } else {
       process.env.NEXT_PUBLIC_AI_ENGINE_URL = previous;
     }
+  }
+});
+
+test("interpretText parses bulk_delete interpretation results", async () => {
+  const previous = process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+  process.env.NEXT_PUBLIC_AI_ENGINE_URL = "https://ai.example.com";
+  const originalFetch = globalThis.fetch;
+
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          type: "bulk_delete",
+          scope: "sale",
+          event_types: ["sale"],
+          confirmed: true,
+        }),
+        { status: 200 },
+      );
+
+    const res = await interpretText("Yes, delete all sales", "en");
+    assert.equal(res.ok, true);
+    if (res.ok && res.data.type === "bulk_delete") {
+      assert.equal(res.data.scope, "sale");
+      assert.deepEqual(res.data.event_types, ["sale"]);
+      assert.equal(res.data.confirmed, true);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous === undefined) {
+      delete process.env.NEXT_PUBLIC_AI_ENGINE_URL;
+    } else {
+      process.env.NEXT_PUBLIC_AI_ENGINE_URL = previous;
+    }
+  }
+});
+
+test("bulkDeleteEvents sends authenticated POST /api/v1/events/bulk-delete and rejects unauthenticated requests", async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedUrl: string | null = null;
+  let capturedMethod: string | undefined;
+  let capturedAuth: string | null = null;
+  let capturedBody: string | null = null;
+
+  try {
+    let called = false;
+    globalThis.fetch = async () => {
+      called = true;
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+    const unauth = await bulkDeleteEvents({ confirm: true });
+    assert.equal(called, false);
+    assert.equal(unauth.ok, false);
+    if (!unauth.ok) {
+      assert.equal(unauth.status, 401);
+      assert.equal(unauth.code, "UNAUTHORIZED");
+    }
+
+    globalThis.fetch = async (input, init) => {
+      capturedUrl = typeof input === "string" ? input : input.toString();
+      capturedMethod = init?.method;
+      capturedAuth = new Headers(init?.headers).get("Authorization");
+      capturedBody = typeof init?.body === "string" ? init.body : null;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          deleted_count: 3,
+          types: ["sale"],
+          deleted_at: "2026-10-08T12:00:00Z",
+          message: "Deleted 3 sales records.",
+        }),
+        { status: 200 },
+      );
+    };
+
+    const res = await bulkDeleteEvents(
+      { confirm: true, types: ["sale"] },
+      { Authorization: "Bearer bulk-jwt" },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(capturedMethod, "POST");
+    assert.equal(capturedAuth, "Bearer bulk-jwt");
+    assert.equal(
+      capturedUrl,
+      "https://api.example.com/api/v1/events/bulk-delete",
+    );
+    assert.deepEqual(JSON.parse(capturedBody ?? "{}"), {
+      confirm: true,
+      types: ["sale"],
+    });
+    if (res.ok) {
+      assert.equal(res.data.deleted_count, 3);
+      assert.deepEqual(res.data.types, ["sale"]);
+      assert.equal(res.data.message, "Deleted 3 sales records.");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

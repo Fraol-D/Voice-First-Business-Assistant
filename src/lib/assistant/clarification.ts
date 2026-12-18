@@ -86,6 +86,12 @@ export type AssistantTurnResolution =
       message?: string;
     }
   | {
+      action: "bulk_delete";
+      scope: string;
+      eventTypes: EventType[] | null;
+      confirmed: boolean;
+    }
+  | {
       action: "query";
       query: string;
     };
@@ -387,6 +393,201 @@ export function isPeriodClarification(clarification: {
   return fields.some((field) => field.trim().toLowerCase() === "period");
 }
 
+export function isBulkDeleteConfirmationClarification(clarification: {
+  missing_fields?: readonly string[];
+  missingFields?: readonly string[];
+}): boolean {
+  const fields = clarification.missing_fields ?? clarification.missingFields ?? [];
+  return fields.some(
+    (field) => field.trim().toLowerCase() === "bulk_delete_confirmation",
+  );
+}
+
+const BULK_WIPE_VERB_EVERYTHING_RE =
+  /\b(?:delete|clear|wipe|erase|remove|purge|reset|drop|flush)\s+(?:all\s+(?:of\s+)?)?(?:everything|all\s+data|all\s+records|my\s+data|our\s+data|the\s+data|my\s+records|our\s+records|the\s+records|my\s+account|the\s+account|this\s+business|my\s+business)\b/;
+
+const BULK_WIPE_ALL_SCOPE_RE =
+  /\b(?:delete|clear|wipe|erase|remove|purge|reset|drop|flush)\s+(?:all(?:\s+of)?(?:\s+(?:my|our|the))?|(?:my|our|the)\s+(?:entire|whole))\s+(?:records?|data|entries|events?|transactions?|history|sales?|sale\s+returns?|returns?|expenses?|spending|purchases?|inventory|stock|debts?|customer\s+debts?|debt\s+payments?|payments?)\b/;
+
+const BULK_WIPE_SHORT_ALL_RE =
+  /^(?:please\s+)?(?:delete|clear|wipe|erase|remove|purge|reset)\s+(?:all|everything)\b/;
+
+const BULK_WIPE_AMHARIC_RE =
+  /ሁሉንም.*(?:ሰርዝ|አጥፋ|አስወግድ|አጽዳ)|(?:ሰርዝ|አጥፋ|አስወግድ|አጽዳ).*ሁሉንም|(?:መዝገቦቼን|ዳታዬን|ዳታውን|መረጃዬን)\s+ሁሉ\s+(?:ሰርዝ|አጥፋ|አጽዳ)/;
+
+function isBulkWipeUtterance(normalized: string): boolean {
+  return (
+    BULK_WIPE_VERB_EVERYTHING_RE.test(normalized) ||
+    BULK_WIPE_ALL_SCOPE_RE.test(normalized) ||
+    BULK_WIPE_SHORT_ALL_RE.test(normalized) ||
+    BULK_WIPE_AMHARIC_RE.test(normalized)
+  );
+}
+
+const BULK_DELETE_CONFIRM_RE =
+  /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|proceed|go\s+ahead|do\s+it|አዎ|አዎን)(?:[\s,!:.-]+(?:please|confirm|confirmed|proceed|go\s+ahead|do\s+it|(?:delete|clear|wipe|erase|remove|purge|reset)\b.*|ሁሉንም.*|ሰርዝ|አጥፋ))?|(?:please\s+)?(?:confirm(?:\s+(?:delete|deletion|wipe|reset|all))?|delete\s+all(?:\s+.*)?|wipe\s+all(?:\s+.*)?|clear\s+all(?:\s+.*)?|አረጋግጥ|ቀጥል))$/;
+
+const BULK_DELETE_DECLINE_RE =
+  /^(?:(?:no|nope|nah|never\s*mind|cancel|abort|stop|don't|do\s+not|dont|forget\s+(?:it|this|that)|keep\s+(?:them|it|all|everything|my\s+records?|my\s+data|my\s+sales?|my\s+expenses?)|አይ|አይደለም|ተወው|ይቅር|አታጥፋ|አትሰርዝ|ይቆይ|ሰርዝ)(?:[\s,!:.-]+(?:thanks|thank\s+you|please|cancel|abort|stop|never\s*mind|don't|do\s+not|dont|delete(?:\s+(?:them|it|anything|all))?|keep\s+(?:them|it|all|everything|my\s+records?|my\s+data)|it|this|that|አታጥፋ|አትሰርዝ|ተወው|ይቅር))*)$/;
+
+function isBulkDeleteConfirmationReply(normalized: string): boolean {
+  const cleaned = normalized.replace(/[.!?]+$/g, "").trim();
+  if (!cleaned) return false;
+  return (
+    BULK_DELETE_CONFIRM_RE.test(cleaned) ||
+    BULK_DELETE_DECLINE_RE.test(cleaned)
+  );
+}
+
+const BULK_DELETE_SCOPE_PATTERNS: ReadonlyArray<{
+  type: EventType;
+  pattern: RegExp;
+}> = [
+  {
+    type: "sale_return",
+    pattern: /\b(?:sale\s+returns?|returns?|refunds?)\b|(?:ተመላሽ|መመለሻ)/i,
+  },
+  {
+    type: "debt_payment",
+    pattern:
+      /\b(?:debt\s+payments?|repayments?|debt\s+collections?)\b|(?:የእዳ\s*ክፍያ|የብድር\s*ክፍያ)/i,
+  },
+  {
+    type: "sale",
+    pattern: /\b(?:sales?|sold)\b|(?:ሽያጭ|ሽያጮች|ሽያጮቼን)/i,
+  },
+  {
+    type: "expense",
+    pattern: /\b(?:expenses?|spending|costs?)\b|(?:ወጪ|ወጪዎች|ወጪዎቼን)/i,
+  },
+  {
+    type: "purchase",
+    pattern: /\b(?:purchases?|restocks?|bought)\b|(?:ግዢ|ግዢዎች|ግዢዎቼን)/i,
+  },
+  {
+    type: "inventory_adjustment",
+    pattern:
+      /\b(?:inventory(?:\s+adjustments?)?|stock(?:\s+adjustments?)?)\b|(?:ክምችት|እቃ\s*ማስተካከያ)/i,
+  },
+  {
+    type: "customer_debt",
+    pattern:
+      /\b(?:customer\s+debts?|debts?|credits?|receivables?)\b|(?:እዳ|ዕዳ|ብድር|ዱቤ)/i,
+  },
+];
+
+const BULK_DELETE_ALL_EXPLICIT_RE =
+  /\b(?:everything|all\s+(?:of\s+)?(?:my\s+|our\s+|the\s+)?(?:records?|data|entries|events?|transactions?|history)|my\s+(?:data|records?)|all\s+data)\b|ሁሉንም\s*(?:መዝገቦች|ዳታ|መረጃ)|(?:መዝገቦቼን|ዳታዬን|ዳታውን)\s+ሁሉ/i;
+
+function matchBulkDeleteTypes(text: string): EventType[] {
+  const normalized = normalizeUtterance(text);
+  if (!normalized) return [];
+
+  let remaining = normalized;
+  const matched: EventType[] = [];
+
+  for (const entry of BULK_DELETE_SCOPE_PATTERNS) {
+    if (entry.pattern.test(remaining)) {
+      matched.push(entry.type);
+      remaining = remaining.replace(
+        new RegExp(entry.pattern.source, "gi"),
+        " ",
+      );
+    }
+  }
+  return matched;
+}
+
+export function inferBulkDeleteScope(
+  originalText: string,
+  question?: string,
+): { scope: string; types?: EventType[] } {
+  const originalMatches = matchBulkDeleteTypes(originalText);
+  if (originalMatches.length === 1) {
+    return { scope: originalMatches[0], types: [originalMatches[0]] };
+  }
+  if (originalMatches.length > 1) {
+    return { scope: "all" };
+  }
+
+  const normalizedOriginal = normalizeUtterance(originalText);
+  if (
+    normalizedOriginal &&
+    BULK_DELETE_ALL_EXPLICIT_RE.test(normalizedOriginal)
+  ) {
+    return { scope: "all" };
+  }
+
+  if (question) {
+    const questionMatches = matchBulkDeleteTypes(question);
+    if (questionMatches.length === 1) {
+      return { scope: questionMatches[0], types: [questionMatches[0]] };
+    }
+  }
+
+  return { scope: "all" };
+}
+
+function bulkDeleteScopeNoun(scope?: string): string {
+  const normalized = (scope ?? "").trim().toLowerCase();
+  if (!normalized || normalized === "all" || normalized === "records") {
+    return "";
+  }
+  switch (normalized) {
+    case "sale":
+    case "sales":
+      return "sales";
+    case "sale_return":
+    case "sale_returns":
+    case "return":
+    case "returns":
+      return "sale return";
+    case "expense":
+    case "expenses":
+      return "expense";
+    case "purchase":
+    case "purchases":
+      return "purchase";
+    case "inventory_adjustment":
+    case "inventory":
+    case "stock":
+      return "inventory";
+    case "customer_debt":
+    case "debt":
+    case "debts":
+      return "debt";
+    case "debt_payment":
+    case "debt_payments":
+      return "debt payment";
+    default:
+      return normalized.replace(/_/g, " ");
+  }
+}
+
+export function formatBulkDeleteConfirmationQuestion(
+  baseQuestion: string,
+  activeCount: number,
+  scope?: string,
+): string {
+  const safeCount =
+    Number.isFinite(activeCount) && activeCount > 0
+      ? Math.trunc(activeCount)
+      : 0;
+  const scopeNoun = bulkDeleteScopeNoun(scope);
+  const recordWord = safeCount === 1 ? "record" : "records";
+  const label = scopeNoun
+    ? `active ${scopeNoun} ${recordWord}`
+    : `active ${recordWord}`;
+
+  if (safeCount === 0) {
+    return `You currently have 0 ${label} to delete.`;
+  }
+
+  const prefix = `This will delete ${safeCount} ${label}.`;
+  const trimmedBase = baseQuestion.trim();
+  return trimmedBase ? `${prefix} ${trimmedBase}` : prefix;
+}
+
 export function resolveClarificationOptions(clarification: {
   question: string;
   missing_fields?: readonly string[];
@@ -458,6 +659,12 @@ function suppliesTransactionFacts(
   pending: PendingClarification,
 ): boolean {
   const missing = pending.missingFields.map((field) => field.toLowerCase());
+  if (
+    missing.includes("bulk_delete_confirmation") &&
+    isBulkDeleteConfirmationReply(normalized)
+  ) {
+    return true;
+  }
   const asksExchangeRate = missing.some((field) =>
     /exchange|rate|currency/.test(field),
   );
@@ -666,6 +873,19 @@ export function isUnrelatedToPending(
   const normalized = normalizeUtterance(text);
   if (!normalized) return false;
   if (matchesPendingOption(normalized, pending)) return false;
+
+  if (isBulkDeleteConfirmationClarification(pending)) {
+    if (isBulkDeleteConfirmationReply(normalized)) {
+      return false;
+    }
+    if (isClearlyDifferentTransaction(normalized, pending)) return true;
+    if (isBusinessQuery(normalized)) return true;
+    if (isSocialOrChatter(normalized)) return true;
+    if (isOpenQuestion(normalized)) return true;
+    return false;
+  }
+
+  if (isBulkWipeUtterance(normalized)) return true;
   if (isClearlyDifferentTransaction(normalized, pending)) return true;
   if (isBusinessQuery(normalized)) return true;
   if (isScopeAnswer(normalized)) return false;
@@ -921,7 +1141,11 @@ export function prepareInterpretationRequest(
   hints?: InterpretItemHints,
 ): PreparedInterpretation {
   const trimmed = userText.trim();
-  if (pending && isCancelCommand(trimmed)) {
+  if (
+    pending &&
+    !isBulkDeleteConfirmationClarification(pending) &&
+    isCancelCommand(trimmed)
+  ) {
     return {
       text: trimmed,
       continues: null,
@@ -1145,6 +1369,15 @@ export function resolveAssistantTurn(args: {
       ...(args.interpretation.message
         ? { message: args.interpretation.message }
         : {}),
+    };
+  }
+
+  if (args.interpretation.type === "bulk_delete") {
+    return {
+      action: "bulk_delete",
+      scope: args.interpretation.scope,
+      eventTypes: args.interpretation.event_types ?? null,
+      confirmed: Boolean(args.interpretation.confirmed),
     };
   }
 
