@@ -15,6 +15,7 @@ import {
   buildTextEventRequest,
   CANCELLED_BADGE_KEY,
   confirmRecordedEvent,
+  DEFAULT_PERIOD_OPTIONS,
   DEFAULT_SCOPE_OPTIONS,
   eventDataForConfirmation,
   extractDashboardInventoryItems,
@@ -1839,4 +1840,284 @@ test("eventDataForConfirmation and buildTextEventRequest preserve foreign curren
     original_amount: 100,
     original_currency: "EUR",
   });
+});
+
+test("timeless imperative and noun-phrase business queries break out of pending sale and expense clarifications", () => {
+  const pendingSale: PendingClarification = {
+    originalText: "I sold 30 shoes today.",
+    question: "How much was the sale?",
+    missingFields: ["amount"],
+    priorAnswers: [],
+  };
+  const pendingExpense: PendingClarification = {
+    originalText: "I paid for rent",
+    question: "How much was the expense?",
+    missingFields: ["amount"],
+    priorAnswers: [],
+  };
+
+  const timelessQueries = [
+    "say my spending",
+    "my total spending",
+    "show my expenses",
+    "show my summary",
+    "what are my sales",
+    "what are my sales?",
+    "what are my expenses",
+    "show my sales",
+    "show my purchases",
+    "tell me my spending",
+    "give me my summary",
+    "my spending",
+    "my sales",
+    "my expenses",
+    "my purchases",
+    "my summary",
+    "business summary",
+    "summary",
+    "total sales",
+    "total expenses",
+    "total spending",
+    "total purchases",
+  ];
+
+  for (const pending of [pendingSale, pendingExpense]) {
+    for (const query of timelessQueries) {
+      assert.equal(
+        isUnrelatedToPending(query, pending),
+        true,
+        `expected breakout for "${query}" against "${pending.originalText}"`,
+      );
+      const prepared = prepareInterpretationRequest(pending, query);
+      assert.equal(prepared.abandonedPending, true, query);
+      assert.equal(prepared.cancelledPending, false, query);
+      assert.equal(prepared.continues, null, query);
+      assert.equal(prepared.text, query, query);
+    }
+  }
+
+  // Scope/amount answers and corrections with numbers must stay attached (not misclassified as queries)
+  for (const reply of [
+    "total",
+    "the total",
+    "48 total",
+    "500 birr",
+    "No, I spent 500 on rent",
+    "No, I sold 2 shirts for 400",
+  ]) {
+    assert.equal(
+      isUnrelatedToPending(reply, pendingSale),
+      false,
+      `expected attached for "${reply}"`,
+    );
+  }
+});
+
+test("period clarification options and follow-up answers stay attached while unrelated messages abandon", () => {
+  const periodClarificationNoOptions: Extract<
+    InterpretationResult,
+    { type: "clarification" }
+  > = {
+    type: "clarification",
+    question: "Which time period would you like to check?",
+    missing_fields: ["period"],
+  };
+
+  assert.deepEqual(
+    resolveClarificationOptions(periodClarificationNoOptions),
+    ["Today", "This week", "This month", "All time"],
+  );
+  assert.deepEqual(
+    resolveClarificationOptions({
+      question: "For which period would you like your total spending?",
+      missingFields: ["period"],
+    }),
+    [...DEFAULT_PERIOD_OPTIONS],
+  );
+  assert.deepEqual(
+    resolveClarificationOptions({
+      question: "Which time period would you like to check?",
+      missing_fields: ["period"],
+      options: ["Today", "All time"],
+    }),
+    ["Today", "All time"],
+  );
+
+  const session: Session = { pending: null };
+  const started = turn(session, "say my spending", periodClarificationNoOptions);
+  assert.equal(started.resolution.action, "clarification");
+  if (started.resolution.action === "clarification") {
+    assert.deepEqual(started.resolution.options, [
+      "Today",
+      "This week",
+      "This month",
+      "All time",
+    ]);
+  }
+
+  const pendingWithoutOptions: PendingClarification = {
+    originalText: "say my spending",
+    question: "Which time period would you like to check?",
+    missingFields: ["period"],
+    priorAnswers: [],
+  };
+
+  const periodFollowUps = [
+    "Today",
+    "today",
+    "tonight",
+    "yesterday",
+    "This week",
+    "this week",
+    "the week",
+    "last week",
+    "This month",
+    "this month",
+    "the month",
+    "last month",
+    "All time",
+    "all time",
+    "all-time",
+    "overall",
+    "so far",
+    "ever",
+    "lifetime",
+    "last year",
+    "tomorrow",
+    "next week",
+    "last 7 days",
+    "ok, today",
+    "this week?",
+    "what about last month?",
+    "for all time",
+  ];
+
+  for (const pending of [session.pending!, pendingWithoutOptions]) {
+    for (const reply of periodFollowUps) {
+      assert.equal(
+        isUnrelatedToPending(reply, pending),
+        false,
+        `expected period follow-up attached: "${reply}"`,
+      );
+      const prepared = prepareInterpretationRequest(pending, reply);
+      assert.equal(prepared.abandonedPending, false, reply);
+      assert.equal(prepared.cancelledPending, false, reply);
+      assert.equal(prepared.continues, pending, reply);
+      assert.match(prepared.text, /Missing fields: period/);
+      assert.match(
+        prepared.text,
+        new RegExp(
+          `User clarification answer: ${reply.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+        ),
+      );
+    }
+  }
+
+  for (const unrelated of [
+    "hi",
+    "who are you?",
+    "what is the weather?",
+    "who owes me money?",
+    "show my sales",
+    "spent 500 on rent",
+    "sold 2 shirts for 400",
+  ]) {
+    assert.equal(
+      isUnrelatedToPending(unrelated, session.pending!),
+      true,
+      `expected period pending abandoned for: "${unrelated}"`,
+    );
+  }
+});
+
+test("container unit quantity clarifications keep count and record-as answers attached while new unit transactions break out", () => {
+  const containerClarification: Extract<
+    InterpretationResult,
+    { type: "clarification" }
+  > = {
+    type: "clarification",
+    question:
+      'How many units of soda are in each crate? Reply with the count per crate, or choose "Record as 2".',
+    missing_fields: ["quantity"],
+    options: ["Record as 2"],
+  };
+
+  const session: Session = { pending: null };
+  const started = turn(
+    session,
+    "sold 2 crates of soda for 800",
+    containerClarification,
+  );
+  assert.equal(started.resolution.action, "clarification");
+  if (started.resolution.action === "clarification") {
+    assert.deepEqual(started.resolution.options, ["Record as 2"]);
+  }
+
+  const pendingWithoutOptions: PendingClarification = {
+    originalText: "sold 2 crates of soda for 800",
+    question: "How many units of soda are in each crate?",
+    missingFields: ["quantity"],
+    priorAnswers: [],
+  };
+
+  const attachedReplies = [
+    "Record as 2",
+    "Record as 1",
+    "ok, Record as 2",
+    "24 per crate",
+    "12 per carton",
+    "24 each",
+    "48 total",
+    "24",
+    "2 crates",
+    "1 carton",
+    "ok, 24 per crate",
+    "24 per crate?",
+    "a dozen",
+    "ok, a dozen",
+  ];
+
+  for (const pending of [session.pending!, pendingWithoutOptions]) {
+    for (const reply of attachedReplies) {
+      assert.equal(
+        isUnrelatedToPending(reply, pending),
+        false,
+        `expected container quantity reply attached: "${reply}"`,
+      );
+      const prepared = prepareInterpretationRequest(pending, reply);
+      assert.equal(prepared.abandonedPending, false, reply);
+      assert.equal(prepared.cancelledPending, false, reply);
+      assert.equal(prepared.continues, pending, reply);
+      assert.match(prepared.text, /Missing fields: quantity/);
+    }
+  }
+
+  // Starting a new sale/purchase with a unit phrase breaks out of unrelated pending clarifications
+  const unrelatedPendingSale: PendingClarification = {
+    originalText: "I sold 30 shoes today.",
+    question: "How much was the sale?",
+    missingFields: ["amount"],
+    priorAnswers: [],
+  };
+  const newUnitTransactions = [
+    "sold a dozen eggs for 180",
+    "bought 1 carton of soap for 500",
+    "sold 2 crates of soda for 800",
+    "I sold a dozen eggs for 15 each",
+    "bought a carton of soap for 500",
+  ];
+
+  for (const pending of [unrelatedPendingSale, session.pending!]) {
+    for (const tx of newUnitTransactions) {
+      assert.equal(
+        isUnrelatedToPending(tx, pending),
+        true,
+        `expected new unit transaction "${tx}" to break out of "${pending.originalText}"`,
+      );
+      const prepared = prepareInterpretationRequest(pending, tx);
+      assert.equal(prepared.abandonedPending, true, tx);
+      assert.equal(prepared.continues, null, tx);
+      assert.equal(prepared.text, tx, tx);
+    }
+  }
 });

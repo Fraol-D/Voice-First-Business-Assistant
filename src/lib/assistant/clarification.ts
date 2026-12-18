@@ -37,6 +37,12 @@ const CONTINUATION_CLOSING =
   "Resolve the original request using the clarification answer.";
 
 export const DEFAULT_SCOPE_OPTIONS = ["Each", "Total"] as const;
+export const DEFAULT_PERIOD_OPTIONS = [
+  "Today",
+  "This week",
+  "This month",
+  "All time",
+] as const;
 
 export const QUERY_ANSWER_BADGE_KEY = "assistant.answer";
 export const RECORDED_EVENT_BADGE_KEY = "assistant.recorded";
@@ -172,7 +178,15 @@ export function normalizeUtterance(text: string): string {
     .trim();
 }
 
+const BUSINESS_QUERY_NOUN_PHRASE_RE =
+  /^(?:(?:my|our|the)\s+)?(?:business\s+)?summary(?:\s+(?:for\s+)?(?:today|tonight|yesterday|this\s+week|the\s+week|last\s+week|this\s+month|the\s+month|last\s+month|all[\s-]+time|overall|so\s+far))?$|^(?:sales|expenses?|spending|purchases?)\s+summary(?:\s+(?:for\s+)?(?:today|tonight|yesterday|this\s+week|the\s+week|last\s+week|this\s+month|the\s+month|last\s+month|all[\s-]+time|overall|so\s+far))?$|^(?:(?:my|our)\s+(?:total\s+)?|total\s+)(?:sales|expenses|spending|purchases|revenue|profit|debts?|inventory|stock)(?:\s+(?:for\s+)?(?:today|tonight|yesterday|this\s+week|the\s+week|last\s+week|this\s+month|the\s+month|last\s+month|all[\s-]+time|overall|so\s+far))?$/;
+
 function isBusinessQuery(normalized: string): boolean {
+  const cleaned = normalized
+    .replace(/[.!?]+$/g, "")
+    .replace(/,?\s+please$/g, "")
+    .trim();
+
   if (
     /\bhow much did i\b/.test(normalized) ||
     /\bhow many did i\b/.test(normalized) ||
@@ -181,22 +195,28 @@ function isBusinessQuery(normalized: string): boolean {
     /\bwhat did i (sell|buy|spend|pay|make)\b/.test(normalized) ||
     /\bwho owes\b/.test(normalized) ||
     /\bwhat do i owe\b/.test(normalized) ||
-    /\bwhat is my\b/.test(normalized) ||
-    /\bhow is my\b/.test(normalized)
+    /\bwhat (?:is|are) my\b/.test(normalized) ||
+    /\bhow (?:is|are) my\b/.test(normalized)
   ) {
     return true;
   }
 
   if (
-    /^(show|list|tell me)\b/.test(normalized) &&
-    /\b(sales|expenses|inventory|stock|debt|profit)\b/.test(normalized)
+    /^(?:please\s+)?(?:show(?:\s+me)?|list|tell\s+me|say|give(?:\s+me)?|check|view)\b/.test(
+      cleaned,
+    ) &&
+    /\b(sales|expenses|spending|purchases|summary|inventory|stock|debts?|profit|revenue)\b/.test(
+      cleaned,
+    )
   ) {
     return true;
   }
 
   if (
-    /^(how|what|who|where|when|which)\b/.test(normalized) &&
-    /\b(sales|expenses|inventory|stock|profit|revenue)\b/.test(normalized)
+    /^(how|what|who|where|when|which)\b/.test(cleaned) &&
+    /\b(sales|expenses|spending|purchases|summary|inventory|stock|debts?|profit|revenue)\b/.test(
+      cleaned,
+    )
   ) {
     return true;
   }
@@ -206,6 +226,10 @@ function isBusinessQuery(normalized: string): boolean {
   }
 
   if (/\bhow many\b.*\b(sell|sold|left|have|stock)\b/.test(normalized)) {
+    return true;
+  }
+
+  if (BUSINESS_QUERY_NOUN_PHRASE_RE.test(cleaned)) {
     return true;
   }
 
@@ -355,6 +379,14 @@ export function isInformationalReply(reply: {
   return INFORMATIONAL_INTENT_PATTERNS.some((pattern) => pattern.test(text));
 }
 
+export function isPeriodClarification(clarification: {
+  missing_fields?: readonly string[];
+  missingFields?: readonly string[];
+}): boolean {
+  const fields = clarification.missing_fields ?? clarification.missingFields ?? [];
+  return fields.some((field) => field.trim().toLowerCase() === "period");
+}
+
 export function resolveClarificationOptions(clarification: {
   question: string;
   missing_fields?: readonly string[];
@@ -364,6 +396,9 @@ export function resolveClarificationOptions(clarification: {
   const engineOptions = normalizeOptions(clarification.options);
   if (engineOptions.length > 0) {
     return engineOptions;
+  }
+  if (isPeriodClarification(clarification)) {
+    return [...DEFAULT_PERIOD_OPTIONS];
   }
   if (isScopeClarification(clarification)) {
     return [...DEFAULT_SCOPE_OPTIONS];
@@ -377,6 +412,27 @@ const CURRENCY_OR_SYMBOL_RE =
   /(?:\b(?:birr|etb|usd|dollars?|eur|euros?|gbp|pounds?|kes|shillings?|aed|dirhams?|sar|riyals?|cny|yuan|rmb|cad|aud|chf|jpy|yen)\b|[$€£]|ብር)/;
 
 const EXCHANGE_RATE_PHRASE_RE = /\b(?:exchange\s+rate|fx\s+rate|rate)\b/;
+
+const PERIOD_ANSWER_RE =
+  /^(?:(?:for|in|just|from|over|during|since|check|use|show|make\s+it|how\s+about|what\s+about)\s+)?(?:today|tonight|yesterday|tomorrow|(?:this|the|current)\s+(?:week|month|year|quarter)|(?:the\s+)?(?:last|past|previous|next)\s+(?:week|month|year|quarter)|(?:the\s+)?(?:last|past)\s+\d+\s+(?:days?|weeks?|months?|years?)|all[\s-]+time|all\s+of\s+time|overall|so\s+far|total\s+so\s+far|ever|lifetime)$/;
+
+const CONTAINER_QUANTITY_ANSWER_RE =
+  /^(?:record(?:\s+it)?\s+as\s+(?:\d+(?:[.,]\d+)?|a\s+dozen|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+[a-z]+)?|(?:\d+(?:[.,]\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half\s+a)\s+(?:(?:per|in\s+(?:a|an|each)|a)\s+)?(?:crates?|cartons?|box(?:es)?|packs?|packets?|cases?|bags?|sacks?|bundles?|dozens?|pairs?|bottles?|cans?|pcs|pieces?|units?|each|total))$/;
+
+const NEW_TRANSACTION_ACTION_RE =
+  /^(?:(?:i|we)\s+)?(?:just\s+|also\s+)?(?:sold|bought|spent|paid|lost)\s+(?:\d+(?:[.,]\d+)?|(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half\s+a)\s+(?!piece\b|unit\b)[a-z])/;
+
+function isPeriodAnswer(normalized: string): boolean {
+  const stripped = stripPoliteWrapper(normalized);
+  if (!stripped) return false;
+  return PERIOD_ANSWER_RE.test(stripped);
+}
+
+function isContainerQuantityAnswer(normalized: string): boolean {
+  const stripped = stripPoliteWrapper(normalized);
+  if (!stripped) return false;
+  return CONTAINER_QUANTITY_ANSWER_RE.test(stripped);
+}
 
 function stripPoliteWrapper(normalized: string): string {
   return normalized
@@ -429,6 +485,21 @@ function suppliesTransactionFacts(
     !isQuestionStarter(normalized) &&
     /\b(amount|quantity|qty|unit price|total)\b/.test(normalized) &&
     /\d/.test(normalized)
+  ) {
+    return true;
+  }
+
+  const asksPeriod = missing.some((field) => field === "period");
+  if (asksPeriod && !isBusinessQuery(normalized) && isPeriodAnswer(normalized)) {
+    return true;
+  }
+
+  const asksQuantity = missing.some((field) => /quantity|qty/.test(field));
+  if (
+    asksQuantity &&
+    !isBusinessQuery(normalized) &&
+    !isQuestionStarter(normalized) &&
+    isContainerQuantityAnswer(normalized)
   ) {
     return true;
   }
@@ -529,16 +600,13 @@ function isClearlyDifferentTransaction(
   normalized: string,
   pending: PendingClarification,
 ): boolean {
+  const hasNewItemAction = NEW_TRANSACTION_ACTION_RE.test(normalized);
   const starter =
-    /^(?:(?:i|we)\s+(?:just\s+|also\s+)?(sold|bought|spent|paid|lost)|(?:sold|bought|spent|paid)\s+\d+|record\b|add\b|log\b)/.test(
+    hasNewItemAction ||
+    /^(?:(?:i|we)\s+(?:just\s+|also\s+)?(?:sold|bought|spent|paid|lost)\b|record\b|add\b|log\b)/.test(
       normalized,
     );
   if (!starter) return false;
-
-  const hasNewItemAction =
-    /^(?:(?:i|we)\s+)?(?:just\s+|also\s+)?(?:sold|bought|spent|paid|lost)\s+\d+/.test(
-      normalized,
-    );
 
   if (
     !hasNewItemAction &&
