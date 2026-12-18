@@ -5,6 +5,10 @@ import type {
   InterpretationEventData,
   RecentEventContext,
 } from "@/lib/api/types";
+import {
+  formatForeignCurrencySummary,
+  type ParsedEventConfirmationData,
+} from "@/lib/assistant/confirmation";
 import { formatAmount } from "@/lib/format";
 import type { InterpolationValues } from "@/lib/i18n/types";
 import {
@@ -78,6 +82,21 @@ export function buildRecentEventContext(
 
   const currency = readString(data, "currency");
   if (currency !== undefined) context.currency = currency.toUpperCase();
+
+  const originalAmount = readNumber(data, "original_amount");
+  if (originalAmount !== undefined && originalAmount > 0) {
+    context.original_amount = originalAmount;
+  }
+
+  const originalCurrency = readString(data, "original_currency");
+  if (originalCurrency !== undefined) {
+    context.original_currency = originalCurrency.toUpperCase();
+  }
+
+  const exchangeRate = readNumber(data, "exchange_rate");
+  if (exchangeRate !== undefined && exchangeRate > 0) {
+    context.exchange_rate = exchangeRate;
+  }
 
   const customer = readString(data, "customer");
   if (customer !== undefined) context.customer = customer;
@@ -244,6 +263,7 @@ export function formatUpdateChangesSummary(
 export type SavedCardDisplay = {
   headline: string;
   creditSummary?: string | null;
+  conversionSummary?: string | null;
   noteText: string;
   recordedItem: string | null;
 };
@@ -260,6 +280,10 @@ export function buildSavedCardDisplay(
   const data = event.data ?? {};
   const eventType = event.event_type as EventType;
   const currency = resolveCurrency(data);
+  const conversionSummary = formatForeignCurrencySummary(
+    data as ParsedEventConfirmationData,
+    t,
+  );
 
   if (eventType === "sale") {
     const item = readString(data, "item") ?? "";
@@ -269,6 +293,7 @@ export function buildSavedCardDisplay(
     return {
       headline: t("cards.saleHeadline", { quantity, item, amount: formatted }),
       creditSummary: formatSalePaymentSummary(data, t),
+      conversionSummary,
       noteText: serverMessage,
       recordedItem: item || null,
     };
@@ -282,6 +307,7 @@ export function buildSavedCardDisplay(
     return {
       headline: t("cards.saleReturnHeadline", { quantity, item, amount: formatted }),
       creditSummary: null,
+      conversionSummary,
       noteText:
         serverMessage ||
         t("cards.saleReturnSummary", { quantity, item, amount: formatted }),
@@ -296,6 +322,7 @@ export function buildSavedCardDisplay(
     return {
       headline: t("cards.expenseHeadline", { description, amount: formatted }),
       creditSummary: null,
+      conversionSummary,
       noteText: serverMessage,
       recordedItem: null,
     };
@@ -307,6 +334,7 @@ export function buildSavedCardDisplay(
     return {
       headline,
       creditSummary: null,
+      conversionSummary,
       noteText: note ? `${headline} · ${note}` : headline,
       recordedItem: null,
     };
@@ -320,6 +348,7 @@ export function buildSavedCardDisplay(
     return {
       headline: t("cards.purchaseHeadline", { quantity, item, amount: formatted }),
       creditSummary: null,
+      conversionSummary,
       noteText: serverMessage || t("cards.purchaseSummary", { quantity, item, amount: formatted }),
       recordedItem: item || null,
     };
@@ -331,6 +360,7 @@ export function buildSavedCardDisplay(
     return {
       headline: t("cards.inventoryHeadline", { quantity, item }),
       creditSummary: null,
+      conversionSummary: null,
       noteText: serverMessage,
       recordedItem: item || null,
     };
@@ -342,6 +372,7 @@ export function buildSavedCardDisplay(
   return {
     headline: t("cards.debtHeadline", { customer, amount: formatted }),
     creditSummary: null,
+    conversionSummary,
     noteText: serverMessage,
     recordedItem: null,
   };

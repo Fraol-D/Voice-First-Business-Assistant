@@ -15,6 +15,7 @@ export interface SaleExpenseCardProps {
   timestamp?: string;
   subtitle?: string;
   creditSummary?: string | null;
+  conversionSummary?: string | null;
   undoStatus?: UndoStatus;
   undoError?: string | null;
   onUndo?: () => void;
@@ -26,6 +27,7 @@ export function SaleExpenseCard({
   timestamp,
   subtitle,
   creditSummary,
+  conversionSummary,
   undoStatus,
   undoError,
   onUndo,
@@ -80,6 +82,11 @@ export function SaleExpenseCard({
       <div className={`card-amount break-words ${isUndone ? "line-through text-muted" : ""}`}>
         {headline}
       </div>
+      {!isUndone && conversionSummary ? (
+        <p className="text-xs text-muted mt-1 font-inter break-words">
+          {conversionSummary}
+        </p>
+      ) : null}
       {!isUndone && creditSummary ? (
         <p className="text-xs font-medium text-warning mt-1.5 font-inter break-words">
           {creditSummary}

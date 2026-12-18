@@ -91,6 +91,7 @@ import {
 } from "@/lib/assistant/busy";
 import {
   extractExplicitDate,
+  formatForeignCurrencySummary,
   formatSalePurchaseConfirmation,
 } from "@/lib/assistant/confirmation";
 import { MVP_BUSINESS_ID } from "@/lib/config";
@@ -115,6 +116,7 @@ export type FeedItem =
       headline: string;
       subtitle?: string;
       creditSummary?: string | null;
+      conversionSummary?: string | null;
       timestamp: string;
       eventId?: string;
       recordedItem?: string | null;
@@ -127,6 +129,7 @@ export type FeedItem =
       badge: string;
       tone: "answer" | "error" | "busy";
       text: string;
+      conversionSummary?: string | null;
       timestamp: string;
       queryType?: string;
       result?: unknown;
@@ -1370,6 +1373,7 @@ export function AssistantWorkspace() {
           badge: t(RECORDED_EVENT_BADGE_KEY),
           tone: "answer",
           text: display.noteText,
+          conversionSummary: display.conversionSummary,
           timestamp: t("common.justNow"),
           eventId: recordedEventId,
           recordedItem,
@@ -1387,6 +1391,7 @@ export function AssistantWorkspace() {
           type: pendingEvent.card,
           headline: display.headline || pendingEvent.headline,
           creditSummary: display.creditSummary,
+          conversionSummary: display.conversionSummary,
           subtitle: paymentNote
             ? t("records.details.note", { value: paymentNote })
             : result.data.message,
@@ -1559,6 +1564,7 @@ export function AssistantWorkspace() {
               ...entry,
               headline: display.headline,
               creditSummary: display.creditSummary,
+              conversionSummary: display.conversionSummary,
               subtitle: paymentNote
                 ? t("records.details.note", { value: paymentNote })
                 : result.data.message,
@@ -1572,6 +1578,7 @@ export function AssistantWorkspace() {
             return {
               ...entry,
               text: display.noteText,
+              conversionSummary: display.conversionSummary,
               recordedItem: display.recordedItem,
             };
           }
@@ -1848,6 +1855,7 @@ export function AssistantWorkspace() {
                     headline={item.headline}
                     subtitle={item.subtitle}
                     creditSummary={item.creditSummary}
+                    conversionSummary={item.conversionSummary}
                     timestamp={item.timestamp}
                     undoStatus={item.undoState?.status}
                     undoError={item.undoState?.error}
@@ -1917,6 +1925,12 @@ export function AssistantWorkspace() {
                     >
                       {item.text}
                     </p>
+
+                    {!isUndone && item.conversionSummary ? (
+                      <p className="text-xs text-muted mt-1 font-inter break-words">
+                        {item.conversionSummary}
+                      </p>
+                    ) : null}
 
                     {isUndone ? (
                       <p className="text-xs text-muted mt-1.5 font-inter">
@@ -2239,6 +2253,21 @@ export function AssistantWorkspace() {
                   }`}
                 >
                   {pendingEvent.summary}
+
+                  {(() => {
+                    const isSalePurchaseReturn =
+                      pendingEvent.request.event_type === "sale" ||
+                      pendingEvent.request.event_type === "purchase" ||
+                      pendingEvent.request.event_type === "sale_return";
+                    const fxLine = !isSalePurchaseReturn
+                      ? formatForeignCurrencySummary(pendingEvent.request.data, t)
+                      : null;
+                    return fxLine ? (
+                      <p className="mt-1 text-xs text-muted">
+                        {fxLine}
+                      </p>
+                    ) : null;
+                  })()}
 
                   {(() => {
                     const creditLine =

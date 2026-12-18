@@ -6,8 +6,10 @@ import { fileURLToPath } from "node:url";
 import { formatTranslation, type Locale } from "@/lib/i18n";
 import {
   extractExplicitDate,
+  formatForeignCurrencySummary,
   formatSalePurchaseConfirmation,
 } from "./confirmation";
+import { buildRecentEventContext, buildSavedCardDisplay } from "./corrections";
 
 function makeT(locale: Locale) {
   return (
@@ -426,4 +428,168 @@ test("formats sale_return confirmations cleanly in EN and AM including decimal p
   }
   assert.match(amTotal, /450\.50 ETB/);
   assert.notEqual(amTotal, amEach);
+});
+
+test("formats foreign currency conversion metadata in confirmations and saved card displays without altering non-FX strings", () => {
+  const tEn = makeT("en");
+  const tAm = makeT("am");
+
+  // With exchange_rate
+  assert.equal(
+    formatForeignCurrencySummary(
+      {
+        amount: 6000,
+        currency: "ETB",
+        original_amount: 50,
+        original_currency: "USD",
+        exchange_rate: 120,
+      },
+      tEn,
+    ),
+    "Converted from 50 USD at 120 ETB/USD",
+  );
+
+  // Without exchange_rate (direct ETB equivalent)
+  assert.equal(
+    formatForeignCurrencySummary(
+      {
+        amount: 13000,
+        currency: "ETB",
+        original_amount: 100,
+        original_currency: "eur",
+      },
+      tEn,
+    ),
+    "Converted from 100 EUR",
+  );
+
+  // Decimal exchange rate and original amount
+  assert.equal(
+    formatForeignCurrencySummary(
+      {
+        amount: 12550,
+        currency: "ETB",
+        original_amount: 100.5,
+        original_currency: "USD",
+        exchange_rate: 125.5,
+      },
+      tEn,
+    ),
+    "Converted from 100.50 USD at 125.5 ETB/USD",
+  );
+
+  // Non-FX or same-currency metadata returns null
+  assert.equal(
+    formatForeignCurrencySummary({ amount: 2000, currency: "ETB" }, tEn),
+    null,
+  );
+  assert.equal(
+    formatForeignCurrencySummary(
+      { amount: 2000, currency: "ETB", original_amount: 2000, original_currency: "ETB" },
+      tEn,
+    ),
+    null,
+  );
+  assert.equal(
+    formatForeignCurrencySummary(
+      { amount: 2000, currency: "ETB", original_amount: 0, original_currency: "USD" },
+      tEn,
+    ),
+    null,
+  );
+
+  // Sale / purchase confirmations append FX conversion cleanly
+  assert.equal(
+    formatSalePurchaseConfirmation(
+      "sale",
+      {
+        item: "shoes",
+        quantity: 2,
+        amount: 6000,
+        currency: "ETB",
+        original_amount: 50,
+        original_currency: "USD",
+        exchange_rate: 120,
+      },
+      tEn,
+    ),
+    "Did you sell 2 shoes for 6,000 ETB total? (Converted from 50 USD at 120 ETB/USD)",
+  );
+
+  assert.equal(
+    formatSalePurchaseConfirmation(
+      "purchase",
+      {
+        item: "jackets",
+        quantity: 5,
+        amount: 13000,
+        currency: "ETB",
+        original_amount: 100,
+        original_currency: "EUR",
+      },
+      tEn,
+    ),
+    "Did you buy 5 jackets for 13,000 ETB total? (Converted from 100 EUR)",
+  );
+
+  // Amharic FX confirmation has no raw translation keys or placeholders
+  const amFx = formatSalePurchaseConfirmation(
+    "sale",
+    {
+      item: "shoes",
+      quantity: 2,
+      amount: 6000,
+      currency: "ETB",
+      original_amount: 50,
+      original_currency: "USD",
+      exchange_rate: 120,
+    },
+    tAm,
+  );
+  assert.equal(amFx.includes("cards."), false, amFx);
+  assert.equal(amFx.includes("{"), false, amFx);
+  assert.match(amFx, /6,000 ETB/);
+  assert.match(amFx, /50 USD/);
+  assert.match(amFx, /120 ETB\/USD/);
+
+  // Saved card display and recent event context surface FX metadata
+  const savedFxSale = buildSavedCardDisplay(
+    {
+      id: "evt_fx_1",
+      event_type: "sale",
+      data: {
+        item: "shoes",
+        quantity: 2,
+        amount: 6000,
+        currency: "ETB",
+        original_amount: 50,
+        original_currency: "USD",
+        exchange_rate: 120,
+      },
+    },
+    "Sale recorded.",
+    tEn,
+  );
+  assert.equal(savedFxSale.headline, "2 shoes · 6,000 ETB");
+  assert.equal(
+    savedFxSale.conversionSummary,
+    "Converted from 50 USD at 120 ETB/USD",
+  );
+
+  const recentFx = buildRecentEventContext({
+    id: "evt_fx_1",
+    event_type: "sale",
+    data: {
+      item: "shoes",
+      quantity: 2,
+      amount: 6000,
+      currency: "ETB",
+      original_amount: 50,
+      original_currency: "usd",
+      exchange_rate: 120,
+    },
+  });
+  assert.equal(recentFx?.original_amount, 50);
+  assert.equal(recentFx?.original_currency, "USD");
+  assert.equal(recentFx?.exchange_rate, 120);
 });

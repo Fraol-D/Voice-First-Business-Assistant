@@ -10,7 +10,13 @@ export const EVENT_TYPES = [
 
 export type EventType = (typeof EVENT_TYPES)[number];
 
-export type SaleEventData = {
+export type ForeignCurrencyMetadata = {
+  original_amount?: number | null;
+  original_currency?: string | null;
+  exchange_rate?: number | null;
+};
+
+export type SaleEventData = ForeignCurrencyMetadata & {
   item: string;
   quantity: number;
   amount: number;
@@ -21,7 +27,7 @@ export type SaleEventData = {
   unit?: string | null;
 };
 
-export type DebtPaymentEventData = {
+export type DebtPaymentEventData = ForeignCurrencyMetadata & {
   customer: string;
   amount: number;
   currency?: string;
@@ -50,7 +56,7 @@ export type InterpretPreviousResult = {
   question?: string;
 };
 
-export type RecentEventContext = {
+export type RecentEventContext = ForeignCurrencyMetadata & {
   id: string;
   event_type: EventType;
   item?: string;

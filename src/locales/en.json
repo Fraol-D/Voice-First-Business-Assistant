@@ -184,7 +184,9 @@
     "debtPaymentFallback": "Debt payment",
     "debtPaymentSummary": "Debt payment: {customer} paid back {amount}",
     "saleCreditWithCustomer": "Paid {paid} · {customer} owes {owed}",
-    "saleCreditSummary": "Paid {paid} · Owed {owed}"
+    "saleCreditSummary": "Paid {paid} · Owed {owed}",
+    "fxConversionWithRate": "Converted from {original} at {rate} {currency}/{originalCurrency}",
+    "fxConversion": "Converted from {original}"
   },
   "manualModal": {
     "badge": "Manual Recording",
