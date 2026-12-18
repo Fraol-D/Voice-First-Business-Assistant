@@ -184,7 +184,9 @@
     "debtPaymentFallback": "የዕዳ ክፍያ",
     "debtPaymentSummary": "የዕዳ ክፍያ፦ {customer} {amount} መልሰው ከፍለዋል",
     "saleCreditWithCustomer": "የተከፈለ {paid} · {customer} {owed} ይቀርባቸዋል",
-    "saleCreditSummary": "የተከፈለ {paid} · ቀሪ ዕዳ {owed}"
+    "saleCreditSummary": "የተከፈለ {paid} · ቀሪ ዕዳ {owed}",
+    "fxConversionWithRate": "ከ{original} በ{rate} {currency}/{originalCurrency} የተቀየረ",
+    "fxConversion": "ከ{original} የተቀየረ"
   },
   "manualModal": {
     "badge": "የእጅ ምዝገባ",

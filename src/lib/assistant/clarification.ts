@@ -373,14 +373,46 @@ export function resolveClarificationOptions(clarification: {
 
 const NUMERIC_VALUE_RE = /\b\d+(?:,\d{3})*(?:\.\d+)?\b|\b\d+(?:[.,]\d+)?\b/;
 
+const CURRENCY_OR_SYMBOL_RE =
+  /(?:\b(?:birr|etb|usd|dollars?|eur|euros?|gbp|pounds?|kes|shillings?|aed|dirhams?|sar|riyals?|cny|yuan|rmb|cad|aud|chf|jpy|yen)\b|[$€£]|ብር)/;
+
+const EXCHANGE_RATE_PHRASE_RE = /\b(?:exchange\s+rate|fx\s+rate|rate)\b/;
+
+function stripPoliteWrapper(normalized: string): string {
+  return normalized
+    .replace(/[.!?]+$/g, "")
+    .replace(/,?\s+please$/g, "")
+    .replace(POLITE_PREFIX_RE, "")
+    .replace(/[.!?]+$/g, "")
+    .replace(/,?\s+please$/g, "")
+    .trim();
+}
+
+function containsOptionPhrase(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  if (haystack === needle) return true;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `(?:^|[\\s,.;:!?("'/-])${escaped}(?:$|[\\s,.;:!?)"'/-])`,
+  ).test(haystack);
+}
+
 function suppliesTransactionFacts(
   normalized: string,
   pending: PendingClarification,
 ): boolean {
+  const missing = pending.missingFields.map((field) => field.toLowerCase());
+  const asksExchangeRate = missing.some((field) =>
+    /exchange|rate|currency/.test(field),
+  );
+
   if (/\b\d{4}-\d{2}-\d{2}\b/.test(normalized)) return true;
   if (
     !isQuestionStarter(normalized) &&
-    /(?:\b(?:birr|etb|usd|dollar|dollars)\b|ብር)/.test(normalized)
+    !isBusinessQuery(normalized) &&
+    (CURRENCY_OR_SYMBOL_RE.test(normalized) ||
+      (EXCHANGE_RATE_PHRASE_RE.test(normalized) &&
+        (NUMERIC_VALUE_RE.test(normalized) || asksExchangeRate)))
   ) {
     return true;
   }
@@ -401,7 +433,6 @@ function suppliesTransactionFacts(
     return true;
   }
 
-  const missing = pending.missingFields.map((field) => field.toLowerCase());
   const asksDate = missing.some((field) => field.includes("date"));
   if (
     asksDate &&
@@ -414,8 +445,9 @@ function suppliesTransactionFacts(
   if (/\b(the date is|date is|dated)\b/.test(normalized)) return true;
 
   const asksNumber =
-    missing.some((field) => /amount|quantity|qty|price|unit|scope/.test(field)) ||
-    isScopeClarification(pending);
+    missing.some((field) =>
+      /amount|quantity|qty|price|unit|scope|exchange|rate|currency/.test(field),
+    ) || isScopeClarification(pending);
   if (
     asksNumber &&
     NUMERIC_VALUE_RE.test(normalized) &&
@@ -429,9 +461,53 @@ function suppliesTransactionFacts(
     !isQuestionStarter(normalized) &&
     missing.some((field) => normalized.includes(field.replace(/_/g, " "))) &&
     (/\d/.test(normalized) ||
-      /\b(today|yesterday|tomorrow|birr|etb)\b/.test(normalized))
+      CURRENCY_OR_SYMBOL_RE.test(normalized) ||
+      /\b(today|yesterday|tomorrow)\b/.test(normalized))
   ) {
     return true;
+  }
+
+  const asksItem = missing.some((field) => field === "item");
+  if (
+    asksItem &&
+    !isBusinessQuery(normalized) &&
+    !isQuestionStarter(normalized)
+  ) {
+    const withoutPolite = stripPoliteWrapper(normalized);
+    if (withoutPolite.length > 0 && !isSocialOrChatter(withoutPolite)) {
+      if (
+        /\b(?:new\s+item|keep(?:\s+it)?|keep\s+as\s+new|create\s+new|add\s+as\s+new|first(?:\s+one)?|second(?:\s+one)?|option\s+\d+)\b/.test(
+          withoutPolite,
+        )
+      ) {
+        return true;
+      }
+
+      const options = pending.options ?? [];
+      for (const option of options) {
+        const normalizedOption = normalizeUtterance(option);
+        if (!normalizedOption) continue;
+        const optionCore = normalizedOption
+          .replace(/^new\s+item\s*:\s*/i, "")
+          .trim();
+        if (
+          containsOptionPhrase(withoutPolite, normalizedOption) ||
+          (optionCore.length >= 2 &&
+            containsOptionPhrase(withoutPolite, optionCore))
+        ) {
+          return true;
+        }
+      }
+
+      if (
+        options.length > 0 &&
+        /^(?:yes|yeah|yep|sure|correct|that\s+one|the\s+first|the\s+second)$/.test(
+          withoutPolite,
+        )
+      ) {
+        return true;
+      }
+    }
   }
 
   const asksCustomer = missing.some((field) => field === "customer");
@@ -440,10 +516,7 @@ function suppliesTransactionFacts(
     !isBusinessQuery(normalized) &&
     !isQuestionStarter(normalized)
   ) {
-    const withoutPolite = normalized
-      .replace(POLITE_PREFIX_RE, "")
-      .replace(/[.!?]+$/g, "")
-      .trim();
+    const withoutPolite = stripPoliteWrapper(normalized);
     if (withoutPolite.length > 0 && !isSocialOrChatter(withoutPolite)) {
       return true;
     }
@@ -494,15 +567,19 @@ function matchesPendingOption(
   if (!Array.isArray(options) || options.length === 0) {
     return false;
   }
-  const stripped = normalized
-    .replace(POLITE_PREFIX_RE, "")
-    .replace(/[.!?]+$/g, "")
-    .replace(/,?\s+please$/g, "")
-    .trim();
+  const stripped = stripPoliteWrapper(normalized);
   for (const option of options) {
     const normalizedOption = normalizeUtterance(option);
     if (!normalizedOption) continue;
     if (normalized === normalizedOption || stripped === normalizedOption) {
+      return true;
+    }
+    const newItemCore = normalizedOption.replace(/^new\s+item\s*:\s*/i, "").trim();
+    if (
+      newItemCore !== normalizedOption &&
+      newItemCore.length > 0 &&
+      (normalized === newItemCore || stripped === newItemCore)
+    ) {
       return true;
     }
   }
@@ -670,7 +747,9 @@ function pendingItemOptions(
     (field) => field.trim().toLowerCase() === "item",
   );
   if (asksItem) {
-    return pending.options;
+    return pending.options.filter(
+      (option) => !/^new\s+item\s*:/i.test(option.trim()),
+    );
   }
   const knownKeys = new Set(allKnownItems.map((item) => item.toLowerCase()));
   return pending.options.filter((option) =>
@@ -868,9 +947,42 @@ export function nextClarificationState(
   };
 }
 
+function normalizeForeignCurrencyFields(data: InterpretationEventData): void {
+  const rawOriginalAmount = data.original_amount;
+  if (
+    typeof rawOriginalAmount === "number" &&
+    Number.isFinite(rawOriginalAmount) &&
+    rawOriginalAmount > 0
+  ) {
+    data.original_amount = rawOriginalAmount;
+  } else {
+    delete data.original_amount;
+  }
+
+  const rawOriginalCurrency = data.original_currency;
+  if (typeof rawOriginalCurrency === "string" && rawOriginalCurrency.trim()) {
+    data.original_currency = rawOriginalCurrency.trim().toUpperCase();
+  } else {
+    delete data.original_currency;
+  }
+
+  const rawExchangeRate = data.exchange_rate;
+  if (
+    typeof rawExchangeRate === "number" &&
+    Number.isFinite(rawExchangeRate) &&
+    rawExchangeRate > 0
+  ) {
+    data.exchange_rate = rawExchangeRate;
+  } else {
+    delete data.exchange_rate;
+  }
+}
+
 /**
  * Copies the engine event. A null or blank date is removed so the backend
- * business-date default applies. Nothing is added from earlier turns.
+ * business-date default applies. Foreign-currency conversion metadata
+ * (`original_amount`, `original_currency`, `exchange_rate`) is preserved when present.
+ * Nothing is added from earlier turns.
  */
 export function eventDataForConfirmation(
   engineData: InterpretationEventData,
@@ -881,6 +993,7 @@ export function eventDataForConfirmation(
   } else {
     delete merged.date;
   }
+  normalizeForeignCurrencyFields(merged);
   return merged;
 }
 
@@ -900,6 +1013,7 @@ export function buildTextEventRequest(
         ? "ETB"
         : trimmedCurrency.toUpperCase();
   }
+  normalizeForeignCurrencyFields(requestData);
 
   return {
     business_id: businessId,

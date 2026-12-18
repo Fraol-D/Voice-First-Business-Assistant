@@ -1538,3 +1538,305 @@ test("formatAmount and form inputs handle decimal prices and default missing cur
   assert.match(editModalSource, /id="edit-amount"[\s\S]*?step="any"/);
   assert.match(editModalSource, /id="edit-quantity"[\s\S]*?step="any"/);
 });
+
+test("foreign currency exchange_rate follow-ups stay attached for numeric, currency, symbol, and rate answers while unrelated messages abandon", () => {
+  const fxClarification: Extract<
+    InterpretationResult,
+    { type: "clarification" }
+  > = {
+    type: "clarification",
+    question:
+      "What exchange rate should I use to convert 50 USD to ETB, or what is the total in ETB?",
+    missing_fields: ["exchange_rate"],
+  };
+
+  const session: Session = { pending: null };
+  turn(session, "I sold 2 shoes for $50", fxClarification);
+  assert.notEqual(session.pending, null);
+
+  const attachedReplies = [
+    "120",
+    "125.5",
+    "6000",
+    "6,000",
+    "at 125",
+    "ok, 120",
+    "120?",
+    "120 birr per dollar",
+    "ok, 120 birr per dollar",
+    "130 per euro",
+    "125 ETB/USD",
+    "6000 ETB",
+    "155 per pound",
+    "155 GBP",
+    "0.95 per shilling",
+    "500 KES",
+    "35 per dirham",
+    "35 AED",
+    "32 per riyal",
+    "32 SAR",
+    "18 per yuan",
+    "18 CNY",
+    "18 RMB",
+    "90 CAD",
+    "80 AUD",
+    "140 CHF",
+    "0.8 JPY",
+    "0.8 yen",
+    "$1 = 120",
+    "€1 = 135",
+    "£1 = 155",
+    "exchange rate 125",
+    "rate is 120",
+    "ok, exchange rate is 125.5",
+  ];
+
+  for (const reply of attachedReplies) {
+    assert.equal(
+      isUnrelatedToPending(reply, session.pending!),
+      false,
+      `expected attached for: ${reply}`,
+    );
+    const prepared = prepareInterpretationRequest(session.pending, reply);
+    assert.equal(prepared.abandonedPending, false, reply);
+    assert.equal(prepared.cancelledPending, false, reply);
+    assert.equal(prepared.continues, session.pending, reply);
+    assert.match(prepared.text, /Missing fields: exchange_rate/);
+    assert.match(
+      prepared.text,
+      new RegExp(
+        `User clarification answer: ${reply.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+      ),
+    );
+  }
+
+  const unrelatedReplies = [
+    "How much did I sell today?",
+    "Who owes me money?",
+    "hi",
+    "who are you?",
+    "What is the exchange rate?",
+    "I just sold 5 bags for 200 birr each",
+  ];
+
+  for (const reply of unrelatedReplies) {
+    assert.equal(
+      isUnrelatedToPending(reply, session.pending!),
+      true,
+      `expected unrelated for: ${reply}`,
+    );
+    const prepared = prepareInterpretationRequest(session.pending, reply);
+    assert.equal(prepared.abandonedPending, true, reply);
+    assert.equal(prepared.continues, null, reply);
+    assert.equal(prepared.text, reply, reply);
+  }
+
+  const cancelled = prepareInterpretationRequest(session.pending, "cancel");
+  assert.equal(cancelled.cancelledPending, true);
+  assert.equal(cancelled.continues, null);
+});
+
+test("near-miss item typo clarifications keep option selection and short choice replies attached while dropping unrelated queries and chatter", () => {
+  const eventTypoClarification: Extract<
+    InterpretationResult,
+    { type: "clarification" }
+  > = {
+    type: "clarification",
+    question: 'Did you mean "blue shirts", or is "blue shrt" a new item?',
+    missing_fields: ["item"],
+    options: ["blue shirts", "New item: blue shrt"],
+  };
+
+  const eventSession: Session = { pending: null };
+  const startedEvent = turn(
+    eventSession,
+    "I sold 3 blue shrt for 1500 birr",
+    eventTypoClarification,
+  );
+  assert.equal(startedEvent.resolution.action, "clarification");
+  if (startedEvent.resolution.action === "clarification") {
+    assert.deepEqual(startedEvent.resolution.options, [
+      "blue shirts",
+      "New item: blue shrt",
+    ]);
+  }
+
+  const eventAttachedReplies = [
+    "blue shirts",
+    "yes, blue shirts",
+    "ok, blue shirts",
+    "New item: blue shrt",
+    "keep blue shrt",
+    "ok, keep blue shrt",
+    "yes, keep blue shrt",
+    "new item",
+    "ok, new item",
+    "yes, new item",
+    "blue shrt",
+    "yes",
+    "ok, yes",
+    "no, keep blue shrt",
+    "yes, I meant blue shirts",
+    "the first one",
+  ];
+
+  for (const reply of eventAttachedReplies) {
+    assert.equal(
+      isUnrelatedToPending(reply, eventSession.pending!),
+      false,
+      `event typo expected attached for: ${reply}`,
+    );
+    const prepared = prepareInterpretationRequest(eventSession.pending, reply, {
+      knownItems: ["blue shirts", "red jackets"],
+    });
+    assert.equal(prepared.abandonedPending, false, reply);
+    assert.equal(prepared.continues, eventSession.pending, reply);
+    // Synthetic "New item: ..." option must not pollute context.known_items
+    assert.equal(
+      prepared.context?.known_items?.includes("New item: blue shrt") ?? false,
+      false,
+      reply,
+    );
+    assert.equal(
+      prepared.context?.known_items?.includes("blue shirts"),
+      true,
+      reply,
+    );
+  }
+
+  const stockTypoClarification: Extract<
+    InterpretationResult,
+    { type: "clarification" }
+  > = {
+    type: "clarification",
+    question: 'Did you mean "blue shirts" or "blue shorts"?',
+    missing_fields: ["item"],
+    options: ["blue shirts", "blue shorts"],
+  };
+
+  const stockSession: Session = { pending: null };
+  turn(stockSession, "How many blue shrt do I have?", stockTypoClarification);
+
+  for (const reply of [
+    "blue shirts",
+    "blue shorts",
+    "yes, blue shirts",
+    "ok, blue shorts",
+    "I meant blue shorts",
+    "second one",
+  ]) {
+    assert.equal(
+      isUnrelatedToPending(reply, stockSession.pending!),
+      false,
+      `stock typo expected attached for: ${reply}`,
+    );
+    const prepared = prepareInterpretationRequest(stockSession.pending, reply);
+    assert.equal(prepared.abandonedPending, false, reply);
+    assert.equal(prepared.continues, stockSession.pending, reply);
+  }
+
+  const unrelatedReplies = [
+    "how much did I sell today?",
+    "who owes me money?",
+    "hi",
+    "hello",
+    "who are you?",
+    "what's up?",
+    "how are you?",
+    "ok",
+    "thanks",
+    "thanks a lot",
+    "what is the weather?",
+    "I bought 10 hats for 500 birr",
+  ];
+
+  for (const pending of [eventSession.pending!, stockSession.pending!]) {
+    for (const reply of unrelatedReplies) {
+      assert.equal(
+        isUnrelatedToPending(reply, pending),
+        true,
+        `expected unrelated for: ${reply}`,
+      );
+      const prepared = prepareInterpretationRequest(pending, reply);
+      assert.equal(prepared.abandonedPending, true, reply);
+      assert.equal(prepared.continues, null, reply);
+      assert.equal(prepared.text, reply, reply);
+    }
+  }
+});
+
+test("eventDataForConfirmation and buildTextEventRequest preserve foreign currency conversion metadata", () => {
+  const fxEngineData = {
+    item: "shoes",
+    quantity: 2,
+    amount: 6000,
+    currency: "ETB",
+    original_amount: 50,
+    original_currency: "usd",
+    exchange_rate: 120,
+    date: null,
+  };
+
+  const confirmedData = eventDataForConfirmation(fxEngineData);
+  assert.deepEqual(confirmedData, {
+    item: "shoes",
+    quantity: 2,
+    amount: 6000,
+    currency: "ETB",
+    original_amount: 50,
+    original_currency: "USD",
+    exchange_rate: 120,
+  });
+  assert.equal("date" in confirmedData, false);
+
+  const request = buildTextEventRequest("sale", confirmedData, "en", "business_123");
+  assert.deepEqual(request, {
+    business_id: "business_123",
+    language: "en",
+    event_type: "sale",
+    data: {
+      item: "shoes",
+      quantity: 2,
+      amount: 6000,
+      currency: "ETB",
+      original_amount: 50,
+      original_currency: "USD",
+      exchange_rate: 120,
+    },
+  });
+
+  // Direct ETB equivalent without explicit exchange_rate keeps original_amount and original_currency
+  const directConverted = eventDataForConfirmation({
+    item: "jackets",
+    quantity: 3,
+    amount: 12000,
+    currency: "ETB",
+    original_amount: 100,
+    original_currency: "EUR",
+    exchange_rate: null,
+  });
+  assert.deepEqual(directConverted, {
+    item: "jackets",
+    quantity: 3,
+    amount: 12000,
+    currency: "ETB",
+    original_amount: 100,
+    original_currency: "EUR",
+  });
+  assert.equal("exchange_rate" in directConverted, false);
+
+  const directRequest = buildTextEventRequest(
+    "purchase",
+    directConverted,
+    "en",
+    "business_123",
+  );
+  assert.deepEqual(directRequest.data, {
+    item: "jackets",
+    quantity: 3,
+    amount: 12000,
+    currency: "ETB",
+    original_amount: 100,
+    original_currency: "EUR",
+  });
+});

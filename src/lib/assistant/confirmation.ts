@@ -45,6 +45,17 @@ function positiveFiniteNumber(value: unknown): number | null {
     : null;
 }
 
+function parsePositiveNumber(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
 function normalizeParsedCurrency(value: unknown): string | null {
   const raw = trimmedString(value);
   if (!raw) return null;
@@ -58,6 +69,47 @@ function formatNumericWithSeparators(value: number): string {
     minimumFractionDigits: value % 1 === 0 ? 0 : 2,
     maximumFractionDigits: 2,
   });
+}
+
+function formatExchangeRate(value: number): string {
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 4,
+  });
+}
+
+/**
+ * Formats foreign-currency conversion metadata when an event carries
+ * `original_amount` and `original_currency` alongside a converted currency
+ * (typically ETB). Returns null for non-FX events or invalid metadata.
+ */
+export function formatForeignCurrencySummary(
+  data: ParsedEventConfirmationData,
+  t: ConfirmationTranslateFn,
+): string | null {
+  const originalAmount = parsePositiveNumber(data.original_amount);
+  const originalCurrency = normalizeParsedCurrency(data.original_currency);
+  if (originalAmount === null || originalCurrency === null) {
+    return null;
+  }
+
+  const targetCurrency = normalizeParsedCurrency(data.currency) ?? "ETB";
+  if (originalCurrency === targetCurrency) {
+    return null;
+  }
+
+  const original = formatAmount(originalAmount, originalCurrency);
+  const exchangeRate = parsePositiveNumber(data.exchange_rate);
+  if (exchangeRate !== null) {
+    return t("cards.fxConversionWithRate", {
+      original,
+      originalCurrency,
+      rate: formatExchangeRate(exchangeRate),
+      currency: targetCurrency,
+    });
+  }
+
+  return t("cards.fxConversion", { original });
 }
 
 function readExplicitPriceScope(
@@ -134,25 +186,27 @@ export function formatSalePurchaseConfirmation(
         ? "manualModal.confirmSaleReturn"
         : "manualModal.confirmPurchase";
 
+  const fxSummary =
+    formattedPrice !== null ? formatForeignCurrencySummary(data, t) : null;
+
+  let sentence: string;
   if (subject !== null && formattedPrice !== null) {
-    return t(
+    sentence = t(
       priceScope === "each" ? `${prefix}Each` : `${prefix}Total`,
       { subject, amount: formattedPrice },
     );
-  }
-
-  if (subject !== null) {
-    return t(`${prefix}SubjectOnly`, { subject });
-  }
-
-  if (formattedPrice !== null) {
-    return t(
+  } else if (subject !== null) {
+    sentence = t(`${prefix}SubjectOnly`, { subject });
+  } else if (formattedPrice !== null) {
+    sentence = t(
       priceScope === "each" ? `${prefix}AmountEach` : `${prefix}AmountTotal`,
       { amount: formattedPrice },
     );
+  } else {
+    sentence = t(`${prefix}Fallback`);
   }
 
-  return t(`${prefix}Fallback`);
+  return fxSummary ? `${sentence} (${fxSummary})` : sentence;
 }
 
 /**
