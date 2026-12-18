@@ -10,6 +10,7 @@ import {
   UpdateConfirmationCard,
 } from "./structured-cards";
 import {
+  bulkDeleteEvents,
   createEvent,
   deleteEvent,
   generateIdempotencyKey,
@@ -69,6 +70,9 @@ import {
   extractDashboardInventoryItems,
   extractDashboardInventoryTotal,
   extractEventItemName,
+  formatBulkDeleteConfirmationQuestion,
+  inferBulkDeleteScope,
+  isBulkDeleteConfirmationClarification,
   isBusyReply,
   isInformationalReply,
   isTextEventReady,
@@ -690,6 +694,33 @@ export function AssistantWorkspace() {
       });
 
       if (resolution.action === "clarification") {
+        let displayQuestion = resolution.question;
+
+        if (isBulkDeleteConfirmationClarification(resolution.pending)) {
+          const inferred = inferBulkDeleteScope(
+            resolution.pending.originalText,
+            resolution.question,
+          );
+          try {
+            const countRes = await listEvents(
+              inferred.types
+                ? { limit: 1, types: inferred.types }
+                : { limit: 1 },
+              undefined,
+              { timeoutMs: 5_000 },
+            );
+            if (countRes.ok) {
+              displayQuestion = formatBulkDeleteConfirmationQuestion(
+                resolution.question,
+                countRes.data.total,
+                inferred.scope,
+              );
+            }
+          } catch {
+            // Fall back cleanly to the engine's base question if count fetch fails.
+          }
+        }
+
         const clarificationId = nextId("clarification");
         setPendingClarification(resolution.pending);
         setActiveClarificationId(clarificationId);
@@ -697,7 +728,7 @@ export function AssistantWorkspace() {
         pushFeed({
           id: clarificationId,
           kind: "assistant-clarification",
-          question: resolution.question,
+          question: displayQuestion,
           options: resolution.options,
           timestamp: t("assistant.needsInput"),
         });
@@ -799,6 +830,64 @@ export function AssistantWorkspace() {
               ? currentRecent.quantity
               : undefined,
           status: "pending",
+          timestamp: t("common.justNow"),
+        });
+        return;
+      }
+
+      if (resolution.action === "bulk_delete") {
+        if (resolution.confirmed !== true) {
+          pushFeed({
+            id: nextId("cancelled"),
+            kind: "assistant-note",
+            badge: t(CANCELLED_BADGE_KEY),
+            tone: "answer",
+            text: t("assistant.cancelledMessage"),
+            timestamp: t("common.justNow"),
+          });
+          return;
+        }
+
+        const deleteRes = await bulkDeleteEvents({
+          confirm: true,
+          types: resolution.eventTypes ?? undefined,
+        });
+
+        if (!deleteRes.ok) {
+          pushFeed({
+            id: nextId("error"),
+            kind: "assistant-note",
+            badge: t("assistant.couldNotComplete"),
+            tone: "error",
+            text: deleteRes.message,
+            timestamp: t("common.justNow"),
+          });
+          return;
+        }
+
+        if (
+          !resolution.eventTypes ||
+          resolution.eventTypes.length === 0
+        ) {
+          recentEventRef.current = null;
+          knownItemsRef.current = [];
+          knownItemsTotalRef.current = 0;
+          recentItemsRef.current = [];
+          setKnownStock([]);
+        } else if (
+          recentEventRef.current &&
+          resolution.eventTypes.includes(recentEventRef.current.event_type)
+        ) {
+          recentEventRef.current = null;
+        }
+        void refreshInventorySnapshot();
+
+        pushFeed({
+          id: nextId("answer"),
+          kind: "assistant-note",
+          badge: t(QUERY_ANSWER_BADGE_KEY),
+          tone: "answer",
+          text: deleteRes.data.message,
           timestamp: t("common.justNow"),
         });
         return;

@@ -5,6 +5,8 @@ import { EVENT_TYPES } from "@/lib/api/types";
 import type {
   ApiFailure,
   ApiResult,
+  BulkDeleteEventsRequest,
+  BulkDeleteEventsResponse,
   ClarificationReplyKind,
   CreateEventRequest,
   CreateEventSuccess,
@@ -324,6 +326,23 @@ function isInterpretationResult(value: unknown): value is InterpretationResult {
       isEventData(payload.data) &&
       isEventChangesMap(payload.changes) &&
       validMessage
+    );
+  }
+  if (payload.type === "bulk_delete") {
+    const validEventTypes =
+      payload.event_types === undefined ||
+      payload.event_types === null ||
+      (Array.isArray(payload.event_types) &&
+        payload.event_types.every(
+          (entry) =>
+            typeof entry === "string" &&
+            (EVENT_TYPES as readonly string[]).includes(entry),
+        ));
+    return (
+      typeof payload.scope === "string" &&
+      payload.scope.trim().length > 0 &&
+      typeof payload.confirmed === "boolean" &&
+      validEventTypes
     );
   }
   if (payload.type === "query") {
@@ -863,6 +882,17 @@ export async function interpretText(
     };
     return { ok: true, data: sanitized, status: response.status };
   }
+  if (body.type === "bulk_delete") {
+    const sanitized: InterpretationResult = {
+      type: "bulk_delete",
+      scope: body.scope.trim(),
+      event_types: Array.isArray(body.event_types)
+        ? [...body.event_types]
+        : body.event_types ?? null,
+      confirmed: Boolean(body.confirmed),
+    };
+    return { ok: true, data: sanitized, status: response.status };
+  }
   return { ok: true, data: body, status: response.status };
 }
 
@@ -1342,6 +1372,90 @@ export async function deleteEvent(
       success: true,
       event_id: parsed.event_id,
       deleted_at: parsed.deleted_at,
+      message: parsed.message,
+    },
+    status: response.status,
+  };
+}
+
+export async function bulkDeleteEvents(
+  payload: BulkDeleteEventsRequest,
+  initHeaders?: HeadersInit,
+  options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<ApiResult<BulkDeleteEventsResponse>> {
+  const bodyPayload: Record<string, unknown> = {
+    confirm: payload.confirm,
+  };
+  if (payload.types !== undefined) {
+    bodyPayload.types = payload.types;
+  }
+
+  const result = await request(
+    "/api/v1/events/bulk-delete",
+    {
+      method: "POST",
+      body: JSON.stringify(bodyPayload),
+      headers: initHeaders,
+      signal: options?.signal,
+    },
+    {
+      requiresAuth: true,
+      timeoutMs: options?.timeoutMs,
+    },
+  );
+  if ("ok" in result) {
+    return result;
+  }
+
+  const { response, body } = result;
+  const parsed = (body ?? {}) as ErrorPayload & {
+    deleted_count?: unknown;
+    types?: unknown;
+    deleted_at?: unknown;
+    message?: unknown;
+  };
+
+  if (!response.ok || parsed.success === false) {
+    return failureFromPayload(parsed, response.status);
+  }
+
+  const validTypes =
+    parsed.types === undefined ||
+    parsed.types === null ||
+    (Array.isArray(parsed.types) &&
+      parsed.types.every((item) => typeof item === "string"));
+  const validDeletedAt =
+    parsed.deleted_at === undefined ||
+    parsed.deleted_at === null ||
+    typeof parsed.deleted_at === "string";
+
+  if (
+    parsed.success !== true ||
+    typeof parsed.deleted_count !== "number" ||
+    !Number.isFinite(parsed.deleted_count) ||
+    typeof parsed.message !== "string" ||
+    !validTypes ||
+    !validDeletedAt
+  ) {
+    return {
+      ok: false,
+      kind: "error",
+      message: "The business service returned an unexpected bulk delete response.",
+      status: response.status,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      success: true,
+      deleted_count: parsed.deleted_count,
+      types: Array.isArray(parsed.types) ? (parsed.types as string[]) : null,
+      deleted_at:
+        typeof parsed.deleted_at === "string" ? parsed.deleted_at : null,
       message: parsed.message,
     },
     status: response.status,
