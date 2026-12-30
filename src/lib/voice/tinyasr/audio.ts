@@ -1,9 +1,23 @@
+import { canonicalCacheKey, getDefaultAssetStorage } from "./cache";
 import { TINYASR_WORKLET_URL } from "./models";
 
 export const TINYASR_TARGET_SAMPLE_RATE = 16000;
 export const TINYASR_CHUNK_SAMPLES = 640; // 40 ms at 16 kHz
 export const SILENT_MIC_THRESHOLD = 0.001;
 export const SILENT_MIC_CHECK_SAMPLES = TINYASR_TARGET_SAMPLE_RATE * 2; // 2 seconds
+export const WORKLET_LOAD_TIMEOUT_MS = 1500;
+const AUDIO_CONTEXT_RESUME_TIMEOUT_MS = 1500;
+
+/**
+ * Remembers when `audioWorklet.addModule()` stalls in this browser session
+ * (e.g. headless Chromium, virtual audio capture, or buggy WebViews) so
+ * subsequent captures skip straight to `ScriptProcessorNode` with zero delay.
+ */
+let audioWorkletKnownStalled = false;
+
+export function resetAudioWorkletSupportCache(): void {
+  audioWorkletKnownStalled = false;
+}
 
 export interface ResamplerState {
   ratio: number;
@@ -101,6 +115,8 @@ export interface StartMicrophoneCaptureOptions {
   onSilentMicrophone?: () => void;
   onCaptureError?: (error: unknown) => void;
   workletUrl?: string;
+  /** Maximum milliseconds to wait for `audioWorklet.addModule()` before falling back. */
+  workletLoadTimeoutMs?: number;
 }
 
 interface ActiveGraph {
@@ -110,7 +126,83 @@ interface ActiveGraph {
   workletNode: AudioWorkletNode | null;
   scriptNode: ScriptProcessorNode | null;
   silentGain: GainNode | null;
+  flushFallback: (() => void) | null;
   usedFallbackProcessor: boolean;
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
+async function resolveCachedWorkletBlobUrl(): Promise<string | null> {
+  if (
+    typeof Blob !== "function" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return null;
+  }
+  try {
+    const cached = await getDefaultAssetStorage().get(
+      canonicalCacheKey("runtime", "pcm-worklet.js"),
+    );
+    if (!cached || cached.byteLength === 0) {
+      return null;
+    }
+    return URL.createObjectURL(
+      new Blob([cached], { type: "application/javascript" }),
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function resumeContextSafely(ctx: AudioContext): Promise<void> {
+  if (ctx.state !== "suspended") {
+    return;
+  }
+  try {
+    await withTimeout(
+      ctx.resume(),
+      AUDIO_CONTEXT_RESUME_TIMEOUT_MS,
+      "AudioContext.resume",
+    );
+  } catch {
+    // Non-fatal: continue if resume timed out in a virtual audio environment.
+  }
+}
+
+function closeContextSafely(ctx: AudioContext): void {
+  if (ctx.state !== "closed") {
+    void ctx.close().catch(() => {});
+  }
+}
+
+function stopStreamTracks(stream: MediaStream): void {
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function getAudioContextCtor(): typeof AudioContext {
@@ -175,6 +267,7 @@ function teardownGraph(graph: ActiveGraph | null): void {
 async function openAudioGraph(
   rawAudio: boolean,
   workletUrl: string,
+  workletLoadTimeoutMs: number,
   emitChunk: (pcm16k: Float32Array) => void,
 ): Promise<ActiveGraph> {
   if (
@@ -186,30 +279,66 @@ async function openAudioGraph(
     throw err;
   }
 
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: rawAudio
-      ? {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        }
-      : true,
-  });
-
   const AudioCtx = getAudioContextCtor();
   // Always open at device native sample rate — forcing 16 kHz yields silence on some 48 kHz hardware.
-  const ctx = new AudioCtx();
+  let ctx = new AudioCtx();
+  let workletLoaded = false;
+
+  // Prepare the AudioWorklet BEFORE opening getUserMedia so that if addModule()
+  // stalls (e.g. headless Chromium or broken WebView audio threads), we time out
+  // cleanly and fall back without losing leading speech from the microphone stream.
+  if (
+    !audioWorkletKnownStalled &&
+    ctx.audioWorklet &&
+    typeof ctx.audioWorklet.addModule === "function" &&
+    typeof AudioWorkletNode === "function"
+  ) {
+    let blobUrl: string | null = null;
+    try {
+      blobUrl = await resolveCachedWorkletBlobUrl();
+      const moduleUrl = blobUrl ?? workletUrl;
+      await withTimeout(
+        ctx.audioWorklet.addModule(moduleUrl),
+        workletLoadTimeoutMs,
+        "AudioWorklet.addModule",
+      );
+      workletLoaded = true;
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("timed out")) {
+        audioWorkletKnownStalled = true;
+        // Replace the AudioContext so no lingering pending addModule job remains attached.
+        closeContextSafely(ctx);
+        ctx = new AudioCtx();
+      }
+      workletLoaded = false;
+    } finally {
+      if (blobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(blobUrl);
+      }
+    }
+  }
+
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: rawAudio
+        ? {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          }
+        : true,
+    });
+  } catch (error) {
+    closeContextSafely(ctx);
+    throw error;
+  }
 
   try {
     const source = ctx.createMediaStreamSource(stream);
 
-    if (
-      ctx.audioWorklet &&
-      typeof ctx.audioWorklet.addModule === "function" &&
-      typeof AudioWorkletNode === "function"
-    ) {
+    if (workletLoaded && typeof AudioWorkletNode === "function") {
       try {
-        await ctx.audioWorklet.addModule(workletUrl);
         const workletNode = new AudioWorkletNode(ctx, "tinyasr-pcm-processor", {
           numberOfInputs: 1,
           numberOfOutputs: 0,
@@ -221,9 +350,7 @@ async function openAudioGraph(
           }
         };
         source.connect(workletNode);
-        if (ctx.state === "suspended") {
-          await ctx.resume();
-        }
+        await resumeContextSafely(ctx);
         return {
           stream,
           ctx,
@@ -231,6 +358,7 @@ async function openAudioGraph(
           workletNode,
           scriptNode: null,
           silentGain: null,
+          flushFallback: null,
           usedFallbackProcessor: false,
         };
       } catch {
@@ -238,12 +366,20 @@ async function openAudioGraph(
       }
     }
 
-    // Legacy fallback for browsers/WebViews without AudioWorklet
+    // Legacy / stalled-worklet fallback for browsers, WebViews, and virtual audio devices
     const resampler = createResamplerState(ctx.sampleRate, TINYASR_TARGET_SAMPLE_RATE);
     const pending: number[] = [];
     const scriptNode = ctx.createScriptProcessor(4096, 1, 1);
     const silentGain = ctx.createGain();
     silentGain.gain.value = 0;
+
+    const flushPending = () => {
+      if (pending.length > 0) {
+        const chunk = Float32Array.from(pending);
+        pending.length = 0;
+        emitChunk(chunk);
+      }
+    };
 
     scriptNode.onaudioprocess = (event: AudioProcessingEvent) => {
       const channel = event.inputBuffer.getChannelData(0);
@@ -253,9 +389,7 @@ async function openAudioGraph(
         pending.push(resampled[i]);
       }
       if (pending.length >= TINYASR_CHUNK_SAMPLES) {
-        const chunk = Float32Array.from(pending);
-        pending.length = 0;
-        emitChunk(chunk);
+        flushPending();
       }
     };
 
@@ -263,9 +397,7 @@ async function openAudioGraph(
     scriptNode.connect(silentGain);
     silentGain.connect(ctx.destination);
 
-    if (ctx.state === "suspended") {
-      await ctx.resume();
-    }
+    await resumeContextSafely(ctx);
 
     return {
       stream,
@@ -274,19 +406,12 @@ async function openAudioGraph(
       workletNode: null,
       scriptNode,
       silentGain,
+      flushFallback: flushPending,
       usedFallbackProcessor: true,
     };
   } catch (error) {
-    for (const track of stream.getTracks()) {
-      try {
-        track.stop();
-      } catch {
-        // ignore
-      }
-    }
-    if (ctx.state !== "closed") {
-      void ctx.close().catch(() => {});
-    }
+    stopStreamTracks(stream);
+    closeContextSafely(ctx);
     throw error;
   }
 }
@@ -300,6 +425,8 @@ export async function startMicrophoneCapture(
   options: StartMicrophoneCaptureOptions,
 ): Promise<MicrophoneCaptureHandle> {
   const workletUrl = options.workletUrl ?? TINYASR_WORKLET_URL;
+  const workletLoadTimeoutMs =
+    options.workletLoadTimeoutMs ?? WORKLET_LOAD_TIMEOUT_MS;
 
   let active = true;
   let graph: ActiveGraph | null = null;
@@ -340,7 +467,7 @@ export async function startMicrophoneCapture(
         graph = null;
         teardownGraph(prevGraph);
 
-        void openAudioGraph(false, workletUrl, handleChunk)
+        void openAudioGraph(false, workletUrl, workletLoadTimeoutMs, handleChunk)
           .then((nextGraph) => {
             reopening = false;
             if (!active) {
@@ -364,7 +491,7 @@ export async function startMicrophoneCapture(
     options.onChunk(pcm16k);
   };
 
-  graph = await openAudioGraph(true, workletUrl, handleChunk);
+  graph = await openAudioGraph(true, workletUrl, workletLoadTimeoutMs, handleChunk);
 
   const getStats = (): MicrophoneCaptureStats => ({
     totalSamples,
@@ -384,6 +511,12 @@ export async function startMicrophoneCapture(
           graph.workletNode.port.postMessage({ type: "flush" });
           // Give the worklet one audio quantum (~20-30 ms) to deliver final buffered samples
           await new Promise((resolve) => setTimeout(resolve, 35));
+        } catch {
+          // ignore
+        }
+      } else if (graph?.flushFallback) {
+        try {
+          graph.flushFallback();
         } catch {
           // ignore
         }

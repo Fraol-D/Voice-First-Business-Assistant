@@ -94,15 +94,65 @@ Large model weights are **not committed to git**. They are downloaded on demand 
 
 ---
 
-## Verified Accuracy & Limitations
+## Verified E2E Results & Limitations
 
-*To be populated in Step 3 with real end-to-end Playwright Chromium speech recognition results (English & Amharic audio fixtures, model caching verification, offline transcription check, and observed WER/latency).*
+Verified end-to-end in real Chromium via Playwright against the production Next.js build (`next build` + `next start`) using real 16 kHz mono PCM WAV spoken audio fixtures (`--use-fake-device-for-media-stream`, `--use-file-for-fake-audio-capture=<wav>%noloop`) through the real TinyASR WASM engine and Meri `/assistant` UI.
 
-### Known Practical Limitations
-- **First-use download:** First voice tap per language downloads ~35–39 MB over HTTPS; subsequent uses and offline sessions require 0 downloads.
-- **30-second capture guard:** Single voice commands are capped at 30 seconds to keep mobile memory usage predictable.
-- **Noisy environments & proper nouns:** Background shop noise or uncommon customer/item names may need quick edits in `#chat-input` before pressing Send.
-- **COOP/COEP:** Multi-threaded WASM (`tinyasr-mt.wasm`) is inactive unless the host sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+### Root Cause & Fix for `requesting -> recording` Hang
+- **Root cause:** In Chromium environments where the AudioWorklet thread/module loader stalls (observed in both headless and headed Chromium on Windows, for both `/tinyasr/pcm-worklet.js` HTTP URLs and `blob:` URLs, even though `fetch('/tinyasr/pcm-worklet.js')` returned HTTP 200), `AudioContext.audioWorklet.addModule()` returned a Promise that never resolved or rejected. Because `openAudioGraph()` previously awaited `addModule()` without a timeout after opening `getUserMedia()`, `startMicrophoneCapture()` hung indefinitely and left the UI stuck in `"requesting"`.
+- **Fix (`src/lib/voice/tinyasr/audio.ts`, `src/lib/voice/tinyasr/client.ts`):**
+  1. Probe `audioWorklet.addModule()` **before** calling `getUserMedia()` with a 1,500 ms timeout (`WORKLET_LOAD_TIMEOUT_MS`), so falling back never drops leading speech from the microphone stream.
+  2. When `addModule()` times out, close the stalled `AudioContext`, open a clean `AudioContext`, remember the stalled-worklet state for the session (`audioWorkletKnownStalled`) so subsequent captures incur 0 ms fallback delay, and capture via `ScriptProcessorNode` (resampling native 48 kHz to 16 kHz mono PCM and flushing trailing samples on `stopAndFlush()`).
+  3. Guard `AudioContext.resume()` with a 1,500 ms timeout so virtual audio environments cannot hang startup.
+  4. Cache `/tinyasr/tinyasr-worker.js` and `/tinyasr/pcm-worklet.js` in persistent browser storage (`Cache API` / `IndexedDB`) alongside `tinyasr.wasm`, `silero_vad.onnx.gz`, and the language models, booting the worker from a local `blob:` URL when cached so reloaded/cold-tab offline sessions require zero network fetches.
+
+### Verbatim Speech Recognition Results (Real TinyASR WASM)
+
+| Clip | Locale | Trigger | Cache State | Prep Time | Finalize Time | Spoken Input (Expected) | Exact Verbatim `#chat-input` Output |
+| :--- | :--- | :--- | :--- | ---: | ---: | :--- | :--- |
+| `en_1_apples.wav` (4.59s) | `en` | Mic button | Cold download (VAD + EN) | 26,762 ms | 2,712 ms | `Sold five apples for two hundred birr` | `Sold five apples for two hundred bear.` |
+| `en_2_sugar.wav` (5.02s) | `en` | Mic button | Cached | 3,496 ms | 3,521 ms | `Bought ten kilos of sugar for eight hundred birr` | `Bought ten kilos of sugar for 800 bare.` |
+| `en_3_today.wav` (3.90s) | `en` | Mic button | Cached | 3,498 ms | 3,070 ms | `How much did I sell today` | `How much did I sell today?` |
+| `en_2_sugar.wav` (5.02s) | `en` | Hero `VoiceOrb` | Cached | 3,584 ms | 2,200 ms | `Bought ten kilos of sugar for eight hundred birr` | `Bought ten kilos of sugar for eight hundred bear.` |
+| `am_1_sugar.wav` (4.74s) | `am` | Mic button | Cold download (AM) | 28,884 ms | 3,179 ms | `አምስት ኪሎ ስኳር በአምስት መቶ ብር ሸጥኩ` | `አምስት ኪሎ ስኳር በአምስት ብር ሸትኩ.` |
+| `am_2_today.wav` (3.51s) | `am` | Mic button | Cached | 3,880 ms | 3,365 ms | `ዛሬ ስንት ሸጥኩ` | `ዛሬ ስንት ሸትኩ.` |
+
+*Notes:*
+- Hero `VoiceOrb` (`#voice-orb-container button`) triggered real TinyASR capture, transitioned `aria-label` to `"Stop speaking"` during recording, and populated `#chat-input` with the finalized transcript on stop.
+- Cached `prep_ms` (~3.5–4.4 s on a fresh browser context) includes loading the cached ~35 MB compressed model from Cache API, native `DecompressionStream` gunzip, WASM model load (~750 ms), and the one-time 1.5 s `audioWorklet.addModule()` fallback probe on that context.
+
+### Privacy & Network Audit
+- **Cold English run (`en_1_apples.wav`):** Fetched only `silero_vad.onnx.gz` and `en-ru-uk.tzf.gz` from Hugging Face (`https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/...` → CDN redirect) plus local `/tinyasr/tinyasr.wasm`, `/tinyasr/tinyasr-worker.js`, and `/tinyasr/pcm-worklet.js`.
+- **Cold Amharic run (`am_1_sugar.wav`):** Fetched only `am.tzf.gz` from Hugging Face (0 runtime asset requests).
+- **Zero audio uploads across all runs:** Even with `NEXT_PUBLIC_AI_ENGINE_URL` configured, **0 requests** were sent to `/transcribe`, **0 `POST`/`PUT`/`PATCH` requests** occurred during recording or transcription, and **0 bytes of audio** left the browser. (The only unrelated background request observed during tests was Meri's periodic `GET http://localhost:8000/api/v1/health` status check.)
+
+### Persistent Caching & Offline Verification
+- **Reload with persistent profile (`en_1_apples.wav`):** `0` model network requests and `0` `/tinyasr/*` runtime network requests after `page.reload()`; verbatim output `Sold five apples for two hundred bear.` (prep 4,354 ms, finalize 1,463 ms).
+- **Cold-tab offline transcription (`context.set_offline(True)`, `navigator.onLine === false`):**
+  - English (`en_3_today.wav`): Transcribed offline with `0` network requests (`blob:` local worker only) → `How much did I sell today?` (prep 4,360 ms, finalize 2,790 ms).
+  - Amharic (`am_2_today.wav`): Transcribed offline with `0` network requests (`blob:` local worker only) → `ዛሬ ስንት ሸትኩ.` (prep 4,282 ms, finalize 5,759 ms).
+- **Offline with cleared cache (`caches` + `IndexedDB` cleared):** Immediately entered `"error"` state with actionable localized `offline_model_missing` message, keeping `#chat-input` usable:
+  - EN: `You're offline and the English voice model isn't cached yet. Connect once to download it, or type your message.`
+  - AM: `ኢንተርኔት የለም እና የአማርኛ ድምፅ ሞዴል ገና አልተቀመጠም። አንድ ጊዜ በኢንተርኔት ያውርዱት ወይም መልእክትዎን ይጻፉ።`
+
+### Error States (Microphone Permission Denied)
+- Verified in full Chromium (`channel="chromium"`) with CDP `Browser.setPermission("denied")` (`navigator.permissions.query({ name: "microphone" }).state === "denied"`, real `NotAllowedError`):
+  - EN: `Microphone access was blocked. Allow it in your browser settings, or type your message.` (`#chat-input` remained usable).
+  - AM: `የማይክሮፎን ፈቃድ ታግዷል። በአሳሽዎ ቅንብሮች ውስጥ ይፍቀዱ ወይም መልእክትዎን ይጻፉ።` (`#chat-input` remained usable).
+- In Playwright's `chromium_headless_shell` without fake-UI permission grant, Chromium rejects `getUserMedia` with `NotSupportedError`, which maps cleanly to the localized unsupported-browser guidance while keeping `#chat-input` usable.
+
+### Command Pipeline & Plain-Text Regression
+- Tested against a production build with `NEXT_PUBLIC_AI_ENGINE_URL=http://127.0.0.1:8001` and `/interpret` **stubbed** via Playwright `page.route("**/interpret", ...)` (no live backend or AI engine running locally).
+- **Voice → `#chat-input` → `#send-button` → `/interpret`:** Real voice recording (`en_1_apples.wav`) populated `#chat-input` with `Sold five apples for two hundred bear.`; clicking `#send-button` posted `{"text": "Sold five apples for two hundred bear.", "language": "en"}` to `/interpret` and opened Meri's sale confirmation dialog (`Did you sell 5 apples for 200 ETB total?`).
+- **Plain-text regression:** Typing `How much did I sell today?` and clicking `#send-button` posted `{"text": "How much did I sell today?", "language": "en"}` to `/interpret` and rendered the response card in `#assistant-feed` normally.
+
+### Honest Limitations
+- **Ethiopian domain vocabulary in English (`birr`):** The general English model (`en-ru-uk.tzf.gz`) consistently misheard `"birr"` as `"bear"` or `"bare"`, and occasionally varies between spoken words (`eight hundred`) and digits (`800`). Users should review/edit `#chat-input` before tapping Send.
+- **Amharic accuracy & number sensitivity:** The Amharic model (`am.tzf.gz`) captured core intent in Ge'ez script, but dropped `"መቶ"` ("hundred") in `am_1_sugar.wav` (`በአምስት መቶ ብር` → `በአምስት ብር`, a critical 500 vs 5 discrepancy), softened ejective `ጥ` to `ት` (`ሸጥኩ` → `ሸትኩ`), and emitted ASCII `.` instead of `።`. Reviewing numbers in `#chat-input` before submitting is essential for financial records.
+- **Offline scope:** On-device STT works 100% offline once a language's model + runtime are cached, and the page must already be loaded (Meri does not yet precache the Next.js app shell with a full offline Service Worker). Submitting interpreted commands to `/interpret` and `/api/v1/events` still requires network connectivity.
+- **First-use download & permission check timing:** First voice activation per language downloads ~35–39 MB over HTTPS (~26–29 s on test connection). Because models are ensured before requesting microphone access, a first-time user who already blocked microphone permissions will wait for the model fetch before seeing the permission error.
+- **Device, RAM & WASM constraints:** Requires ~200–350 MB peak RAM during gzip decompression and WASM inference, ~35–72 MB browser cache storage (1–2 languages), and WebAssembly SIMD128 + `DecompressionStream("gzip")`. Low-RAM budget Android devices or older iOS WebViews may experience slower finalization (~2–6 s single-threaded) or memory pressure.
+- **Browser & audio-stack requirements:** Uses single-threaded `tinyasr.wasm` by default because global COOP/COEP headers are not enabled (so `tinyasr-mt.wasm` multi-threading is inactive). Where `AudioWorklet.addModule()` stalls, capture automatically falls back to the deprecated `ScriptProcessorNode` (with a one-time 1.5 s probe delay per session). Single voice commands remain capped at 30 seconds.
 
 ---
 

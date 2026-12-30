@@ -27,6 +27,8 @@ import {
   computePeakAmplitude,
   createResamplerState,
   resamplePcmTo16kHz,
+  resetAudioWorkletSupportCache,
+  startMicrophoneCapture,
 } from "./tinyasr/audio";
 
 test("maps Meri locales to the verified TinyASR model files and language codes", () => {
@@ -359,4 +361,137 @@ test("fetchAndCacheAsset falls over to mirror, reports offline errors, and never
   ]);
   assert.equal(res.fromCache, false);
   assert.equal(await storage.has(key), true);
+});
+
+test("startMicrophoneCapture times out a hung audioWorklet.addModule and falls back to ScriptProcessorNode before opening mic", async () => {
+  resetAudioWorkletSupportCache();
+
+  const origNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const origAudioContext = Object.getOwnPropertyDescriptor(globalThis, "AudioContext");
+  const origAudioWorkletNode = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "AudioWorkletNode",
+  );
+
+  let addModuleCalls = 0;
+  let gumCalls = 0;
+  const order: string[] = [];
+  const emitted: Float32Array[] = [];
+  type FakeAudioProcessHandler = (ev: {
+    inputBuffer: { getChannelData: (c: number) => Float32Array };
+  }) => void;
+  const scriptHolder: { callback: FakeAudioProcessHandler | null } = {
+    callback: null,
+  };
+
+  class FakeAudioContext {
+    state: AudioContextState = "running";
+    sampleRate = 48000;
+    destination = {};
+    audioWorklet = {
+      addModule: () => {
+        addModuleCalls += 1;
+        order.push("addModule");
+        // Never resolves or rejects — reproduces the Chromium AudioWorklet hang
+        return new Promise<void>(() => {});
+      },
+    };
+    createMediaStreamSource() {
+      return { connect() {}, disconnect() {} };
+    }
+    createScriptProcessor() {
+      const node = {
+        connect() {},
+        disconnect() {},
+        set onaudioprocess(fn: FakeAudioProcessHandler | null) {
+          scriptHolder.callback = fn;
+        },
+        get onaudioprocess() {
+          return scriptHolder.callback;
+        },
+      };
+      return node;
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect() {}, disconnect() {} };
+    }
+    async resume() {
+      this.state = "running";
+    }
+    async close() {
+      this.state = "closed";
+    }
+  }
+
+  Object.defineProperty(globalThis, "AudioContext", {
+    configurable: true,
+    value: FakeAudioContext,
+  });
+  Object.defineProperty(globalThis, "AudioWorkletNode", {
+    configurable: true,
+    value: class FakeAudioWorkletNode {},
+  });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        getUserMedia: async () => {
+          gumCalls += 1;
+          order.push("getUserMedia");
+          return { getTracks: () => [{ stop() {} }] };
+        },
+      },
+    },
+  });
+
+  try {
+    const handle1 = await startMicrophoneCapture({
+      workletLoadTimeoutMs: 25,
+      onChunk: (chunk) => emitted.push(chunk),
+    });
+
+    assert.equal(addModuleCalls, 1);
+    assert.equal(gumCalls, 1);
+    // addModule timed out BEFORE getUserMedia was called so zero leading speech is lost
+    assert.deepEqual(order, ["addModule", "getUserMedia"]);
+    assert.equal(handle1.getStats().usedFallbackProcessor, true);
+
+    // Emit one small buffer (< 640 samples after 3x resample) and verify stopAndFlush flushes it
+    assert.ok(scriptHolder.callback);
+    scriptHolder.callback({
+      inputBuffer: {
+        getChannelData: () => new Float32Array(300).fill(0.25),
+      },
+    });
+    const stats1 = await handle1.stopAndFlush();
+    assert.ok(emitted.length >= 1, "expected stopAndFlush to flush pending fallback PCM");
+    assert.ok(stats1.totalSamples > 0);
+    assert.ok(stats1.peakAmplitude >= 0.24);
+
+    // Second capture skips addModule immediately because worklet stall is cached
+    const handle2 = await startMicrophoneCapture({
+      workletLoadTimeoutMs: 25,
+      onChunk: () => {},
+    });
+    assert.equal(addModuleCalls, 1, "stalled worklet should not be retried in the same session");
+    assert.equal(gumCalls, 2);
+    handle2.cancel();
+  } finally {
+    resetAudioWorkletSupportCache();
+    if (origNavigator) {
+      Object.defineProperty(globalThis, "navigator", origNavigator);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
+    }
+    if (origAudioContext) {
+      Object.defineProperty(globalThis, "AudioContext", origAudioContext);
+    } else {
+      delete (globalThis as Record<string, unknown>).AudioContext;
+    }
+    if (origAudioWorkletNode) {
+      Object.defineProperty(globalThis, "AudioWorkletNode", origAudioWorkletNode);
+    } else {
+      delete (globalThis as Record<string, unknown>).AudioWorkletNode;
+    }
+  }
 });

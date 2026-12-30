@@ -3,6 +3,7 @@ import {
   TINYASR_MT_WASM_URL,
   TINYASR_WASM_URL,
   TINYASR_WORKER_URL,
+  TINYASR_WORKLET_URL,
   applyTinyAsrEvents,
   createEmptyTranscriptState,
   getTinyAsrModelForLocale,
@@ -50,6 +51,19 @@ interface WorkerMessage {
 
 const WASM_APPROX_BYTES = 885_977;
 const MT_WASM_APPROX_BYTES = 940_066;
+const WORKER_APPROX_BYTES = 9_600;
+const WORKLET_APPROX_BYTES = 2_100;
+
+function resolveAbsoluteUrl(url: string): string {
+  try {
+    if (typeof globalThis.location?.href === "string") {
+      return new URL(url, globalThis.location.href).href;
+    }
+  } catch {
+    // ignore URL resolution failure
+  }
+  return url;
+}
 
 function canUseMultiThread(): boolean {
   return (
@@ -65,6 +79,8 @@ function canUseMultiThread(): boolean {
  */
 export class TinyAsrClient {
   private worker: Worker | null = null;
+  private workerBlobUrl: string | null = null;
+  private workerScriptBuf: ArrayBuffer | null = null;
   private workerInitialized = false;
   private initPromise: Promise<void> | null = null;
   private loadedModels = new Set<string>();
@@ -90,7 +106,21 @@ export class TinyAsrClient {
       return this.worker;
     }
 
-    const worker = new Worker(TINYASR_WORKER_URL);
+    let workerUrl = TINYASR_WORKER_URL;
+    if (
+      this.workerScriptBuf &&
+      this.workerScriptBuf.byteLength > 0 &&
+      typeof Blob === "function" &&
+      typeof URL !== "undefined" &&
+      typeof URL.createObjectURL === "function"
+    ) {
+      this.workerBlobUrl = URL.createObjectURL(
+        new Blob([this.workerScriptBuf], { type: "application/javascript" }),
+      );
+      workerUrl = this.workerBlobUrl;
+    }
+
+    const worker = new Worker(workerUrl);
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
       const msg = event.data;
       if (!msg || typeof msg !== "object") return;
@@ -207,7 +237,7 @@ export class TinyAsrClient {
               )
             : 1;
 
-          const [wasmRes, vadRes, mtRes] = await Promise.all([
+          const [wasmRes, vadRes, mtRes, workerScriptRes] = await Promise.all([
             fetchAndCacheAsset({
               cacheKey: canonicalCacheKey("runtime", "tinyasr.wasm"),
               urls: [TINYASR_WASM_URL],
@@ -236,10 +266,29 @@ export class TinyAsrClient {
                   signal: options.signal,
                 }).catch(() => null)
               : Promise.resolve(null),
+            // Cache worker & worklet scripts so reloaded pages can boot the worker 100% offline.
+            fetchAndCacheAsset({
+              cacheKey: canonicalCacheKey("runtime", "tinyasr-worker.js"),
+              urls: [TINYASR_WORKER_URL],
+              approxBytes: WORKER_APPROX_BYTES,
+              storage: options.storage,
+              signal: options.signal,
+            }).catch(() => null),
+            fetchAndCacheAsset({
+              cacheKey: canonicalCacheKey("runtime", "pcm-worklet.js"),
+              urls: [TINYASR_WORKLET_URL],
+              approxBytes: WORKLET_APPROX_BYTES,
+              storage: options.storage,
+              signal: options.signal,
+            }).catch(() => null),
           ]);
 
           if (options.signal?.aborted) {
             throw new TinyAsrCacheError("aborted", "Initialization cancelled.");
+          }
+
+          if (workerScriptRes) {
+            this.workerScriptBuf = workerScriptRes.buffer;
           }
 
           options.onProgress?.({
@@ -265,7 +314,7 @@ export class TinyAsrClient {
               vad: vadUnpacked,
               mt: mtBuf,
               threads: threadCount,
-              helperUrl: mtBuf ? TINYASR_HELPER_URL : null,
+              helperUrl: mtBuf ? resolveAbsoluteUrl(TINYASR_HELPER_URL) : null,
             },
             transfer,
           );
@@ -386,7 +435,10 @@ export class TinyAsrClient {
 
   resetWorker(reason?: Error): void {
     const worker = this.worker;
+    const blobUrl = this.workerBlobUrl;
     this.worker = null;
+    this.workerBlobUrl = null;
+    this.workerScriptBuf = null;
     this.workerInitialized = false;
     this.initPromise = null;
     this.loadedModels.clear();
@@ -403,6 +455,14 @@ export class TinyAsrClient {
     if (worker) {
       try {
         worker.terminate();
+      } catch {
+        // ignore
+      }
+    }
+
+    if (blobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      try {
+        URL.revokeObjectURL(blobUrl);
       } catch {
         // ignore
       }
