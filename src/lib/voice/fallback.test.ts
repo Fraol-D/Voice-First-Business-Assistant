@@ -222,6 +222,95 @@ test("reports unavailable when Voxide cannot run and AI engine URL is not config
   );
 });
 
+test("prefers on-device TinyASR when Voxide is disabled/failed and browser supports TinyASR", () => {
+  // Voxide disabled + TinyASR supported -> tinyasr (even without AI engine URL)
+  const offlineTinyAsr = resolveVoiceMode({
+    voxideEnabled: false,
+    hasVoxideKey: false,
+    voxideInitState: "idle",
+    tinyAsrEnabled: true,
+    tinyAsrSupported: true,
+    hasAiEngineUrl: false,
+  });
+  assert.deepEqual(offlineTinyAsr, {
+    mode: "tinyasr",
+    reason: "voxide_disabled",
+    shouldUseFallback: true,
+  });
+  assert.equal(
+    shouldUseFallbackVoice({
+      voxideEnabled: false,
+      hasVoxideKey: false,
+      voxideInitState: "idle",
+      tinyAsrEnabled: true,
+      tinyAsrSupported: true,
+      hasAiEngineUrl: false,
+    }),
+    true,
+  );
+
+  // Voxide runtime failure -> switches to tinyasr
+  const runtimeFailure = resolveVoiceMode({
+    voxideEnabled: true,
+    hasVoxideKey: true,
+    voxideInitState: "ready",
+    voxideErrorCode: "usage_limit",
+    tinyAsrEnabled: true,
+    tinyAsrSupported: true,
+    hasAiEngineUrl: true,
+  });
+  assert.deepEqual(runtimeFailure, {
+    mode: "tinyasr",
+    reason: "voxide_usage_limit",
+    shouldUseFallback: true,
+  });
+
+  // Voxide healthy remains primary even when TinyASR is supported
+  const voxidePrimary = resolveVoiceMode({
+    voxideEnabled: true,
+    hasVoxideKey: true,
+    voxideInitState: "ready",
+    voxideStatus: "idle",
+    tinyAsrEnabled: true,
+    tinyAsrSupported: true,
+    hasAiEngineUrl: true,
+  });
+  assert.deepEqual(voxidePrimary, {
+    mode: "voxide",
+    shouldUseFallback: false,
+  });
+
+  // TinyASR explicitly disabled -> falls back to Gemini when AI engine URL is configured
+  const tinyAsrDisabled = resolveVoiceMode({
+    voxideEnabled: false,
+    hasVoxideKey: false,
+    voxideInitState: "idle",
+    tinyAsrEnabled: false,
+    tinyAsrSupported: true,
+    hasAiEngineUrl: true,
+  });
+  assert.deepEqual(tinyAsrDisabled, {
+    mode: "gemini_fallback",
+    reason: "voxide_disabled",
+    shouldUseFallback: true,
+  });
+
+  // TinyASR unsupported + no AI engine URL -> unavailable
+  const unsupportedNoEngine = resolveVoiceMode({
+    voxideEnabled: false,
+    hasVoxideKey: false,
+    voxideInitState: "idle",
+    tinyAsrEnabled: true,
+    tinyAsrSupported: false,
+    hasAiEngineUrl: false,
+  });
+  assert.deepEqual(unsupportedNoEngine, {
+    mode: "unavailable",
+    reason: "voxide_disabled",
+    shouldUseFallback: false,
+  });
+});
+
 test("isVoxideConfigured checks both enabled flag and non-empty public key", () => {
   assert.equal(isVoxideConfigured(true, "vox_pub_abc123"), true);
   assert.equal(isVoxideConfigured(false, "vox_pub_abc123"), false);
