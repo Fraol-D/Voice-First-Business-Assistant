@@ -3,7 +3,10 @@
 import React, { useState, useRef, useEffect, type FormEvent } from "react";
 import Link from "next/link";
 import { VoiceOrb } from "./voice-orb";
-import { AssistantVoiceControl } from "@/components/voxide/assistant-voice-control";
+import {
+  AssistantVoiceControl,
+  type AssistantVoiceControlHandle,
+} from "@/components/voxide/assistant-voice-control";
 import {
   SaleExpenseCard,
   ClarificationCard,
@@ -341,6 +344,7 @@ export function AssistantWorkspace() {
   const { t, locale } = useTranslation();
   const [feedItems, setFeedItems] = useState<FeedItem[]>([]);
   const [inputText, setInputText] = useState("");
+  const [voiceTranscriptReady, setVoiceTranscriptReady] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [querying, setQuerying] = useState(false);
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
@@ -387,6 +391,7 @@ export function AssistantWorkspace() {
 
   const feedRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const voiceControlRef = useRef<AssistantVoiceControlHandle | null>(null);
   const busyRef = useRef(false);
   const confirmedEventRef = useRef<PendingEvent | null>(null);
   const knownItemsRef = useRef<string[]>([]);
@@ -591,6 +596,7 @@ export function AssistantWorkspace() {
     });
 
     setInputText("");
+    setVoiceTranscriptReady(false);
 
     if (inputRef.current) {
       inputRef.current.value = "";
@@ -972,6 +978,22 @@ export function AssistantWorkspace() {
   // Fallback voice transcripts reuse the typed-message path (interpret -> confirm).
   const handleVoiceTranscript = (text: string) => {
     void submitText(text);
+  };
+
+  // On-device TinyASR populates #chat-input for quick review/edit before submitText.
+  const handleVoiceTranscriptDraft = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setInputText(trimmed);
+    setVoiceTranscriptReady(true);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.value = trimmed;
+        el.focus();
+        el.setSelectionRange(trimmed.length, trimmed.length);
+      }
+    });
   };
 
   const focusTextInput = () => {
@@ -1900,7 +1922,7 @@ export function AssistantWorkspace() {
             }`}
             onToggle={() => {
               if (busy) return;
-              setIsListening((prev) => !prev);
+              voiceControlRef.current?.toggle();
             }}
           />
         </div>
@@ -2218,6 +2240,42 @@ export function AssistantWorkspace() {
             ))}
           </div>
 
+          {voiceTranscriptReady && hasInputText && !busy && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-voice-transcript-ready="true"
+              className="flex items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-surface px-3 py-2 text-xs font-inter shadow-sm"
+            >
+              <span className="text-muted truncate">
+                {t("voice.transcriptReady")}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInputText("");
+                    setVoiceTranscriptReady(false);
+                    if (inputRef.current) {
+                      inputRef.current.value = "";
+                      inputRef.current.focus();
+                    }
+                  }}
+                  className="rounded-full border border-border px-2.5 py-1 text-[11px] text-muted hover:border-border-strong hover:text-foreground cursor-pointer"
+                >
+                  {t("voice.clearTranscript")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleVoiceTranscript(inputText)}
+                  className="rounded-full bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 cursor-pointer"
+                >
+                  {t("voice.sendTranscript")}
+                </button>
+              </div>
+            </div>
+          )}
+
           <form
             id="chat-form"
             onSubmit={handleChatSubmit}
@@ -2228,7 +2286,13 @@ export function AssistantWorkspace() {
               ref={inputRef}
               type="text"
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setInputText(next);
+                if (!next.trim()) {
+                  setVoiceTranscriptReady(false);
+                }
+              }}
               onFocus={() => setIsInputFocused(true)}
               onBlur={() => setIsInputFocused(false)}
               placeholder={t("assistant.inputPlaceholder")}
@@ -2242,8 +2306,11 @@ export function AssistantWorkspace() {
               aria-label={t("voice.controlLabel")}
             >
               <AssistantVoiceControl
+                ref={voiceControlRef}
                 onTranscript={handleVoiceTranscript}
+                onTranscriptDraft={handleVoiceTranscriptDraft}
                 onFallbackError={focusTextInput}
+                onListeningChange={setIsListening}
                 disabled={busy}
               />
             </div>

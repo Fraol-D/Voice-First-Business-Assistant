@@ -1,6 +1,10 @@
 export type VoxideInitState = "idle" | "initializing" | "ready" | "failed";
 
-export type VoiceProviderMode = "voxide" | "gemini_fallback" | "unavailable";
+export type VoiceProviderMode =
+  | "voxide"
+  | "tinyasr"
+  | "gemini_fallback"
+  | "unavailable";
 
 export type FallbackReason =
   | "voxide_disabled"
@@ -22,6 +26,10 @@ export interface VoiceFallbackInput {
   voxideErrorCode?: string | null;
   /** Sticky flag set when Voxide encounters an error mid-session. */
   voxideErroredInSession?: boolean;
+  /** Whether on-device TinyASR WASM voice is enabled via NEXT_PUBLIC_TINYASR_ENABLED. */
+  tinyAsrEnabled?: boolean;
+  /** Whether the current browser supports WebAssembly + Worker + DecompressionStream + AudioContext + getUserMedia. */
+  tinyAsrSupported?: boolean;
   /** Whether NEXT_PUBLIC_AI_ENGINE_URL is configured for Gemini transcription fallback. */
   hasAiEngineUrl: boolean;
 }
@@ -47,7 +55,7 @@ export function isVoxideConfigured(
  * when Voxide should remain primary.
  */
 export function getVoxideFallbackReason(
-  input: Omit<VoiceFallbackInput, "hasAiEngineUrl">,
+  input: Omit<VoiceFallbackInput, "hasAiEngineUrl" | "tinyAsrEnabled" | "tinyAsrSupported">,
 ): FallbackReason | null {
   if (!input.voxideEnabled) {
     return "voxide_disabled";
@@ -77,11 +85,11 @@ export function getVoxideFallbackReason(
 }
 
 /**
- * Pure decision function for choosing between Voxide (primary), Gemini
- * transcription fallback, or unavailable.
- *
- * Voxide remains primary whenever it is enabled, configured with a key, and
- * has not failed initialization or errored during a session.
+ * Pure decision function for choosing the active voice provider in priority order:
+ * 1. Voxide (when explicitly enabled, keyed, and healthy)
+ * 2. TinyASR on-device WebAssembly (when enabled and supported by browser — works offline, no AI engine URL required)
+ * 3. Gemini server transcription fallback (when NEXT_PUBLIC_AI_ENGINE_URL is configured)
+ * 4. Unavailable
  */
 export function resolveVoiceMode(input: VoiceFallbackInput): VoiceModeDecision {
   const reason = getVoxideFallbackReason(input);
@@ -90,6 +98,15 @@ export function resolveVoiceMode(input: VoiceFallbackInput): VoiceModeDecision {
     return {
       mode: "voxide",
       shouldUseFallback: false,
+    };
+  }
+
+  const tinyAsrEnabled = input.tinyAsrEnabled !== false;
+  if (tinyAsrEnabled && input.tinyAsrSupported === true) {
+    return {
+      mode: "tinyasr",
+      reason,
+      shouldUseFallback: true,
     };
   }
 
@@ -112,5 +129,5 @@ export function resolveVoiceMode(input: VoiceFallbackInput): VoiceModeDecision {
  * Convenience boolean wrapper around resolveVoiceMode.
  */
 export function shouldUseFallbackVoice(input: VoiceFallbackInput): boolean {
-  return resolveVoiceMode(input).mode === "gemini_fallback";
+  return resolveVoiceMode(input).shouldUseFallback;
 }
