@@ -30,6 +30,12 @@ import {
   resetAudioWorkletSupportCache,
   startMicrophoneCapture,
 } from "./tinyasr/audio";
+import {
+  normalizeEnglishTinyAsrTranscript,
+  normalizeTinyAsrTranscript,
+  normalizeTinyAsrTranscriptState,
+} from "./tinyasr/normalize";
+import { TinyAsrClient } from "./tinyasr/client";
 
 test("maps Meri locales to the verified TinyASR model files and language codes", () => {
   assert.equal(normalizeTinyAsrLocale("en"), "en");
@@ -492,6 +498,465 @@ test("startMicrophoneCapture times out a hung audioWorklet.addModule and falls b
       Object.defineProperty(globalThis, "AudioWorkletNode", origAudioWorkletNode);
     } else {
       delete (globalThis as Record<string, unknown>).AudioWorkletNode;
+    }
+  }
+});
+
+test("normalizeEnglishTinyAsrTranscript replaces number-preceded bear and bare with birr", () => {
+  // Exact observed TinyASR outputs
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold five apples for two hundred bear."),
+    "Sold five apples for two hundred birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Bought ten kilos of sugar for 800 bare."),
+    "Bought ten kilos of sugar for 800 birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript(
+      "Bought ten kilos of sugar for eight hundred bear.",
+    ),
+    "Bought ten kilos of sugar for eight hundred birr.",
+  );
+
+  // Digits: integers, comma-grouped thousands, decimals
+  assert.equal(normalizeEnglishTinyAsrTranscript("200 bear"), "200 birr");
+  assert.equal(normalizeEnglishTinyAsrTranscript("800 bare"), "800 birr");
+  assert.equal(normalizeEnglishTinyAsrTranscript("1,500 bear."), "1,500 birr.");
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("1,250.75 bare?"),
+    "1,250.75 birr?",
+  );
+  assert.equal(normalizeEnglishTinyAsrTranscript("25.5 bear!"), "25.5 birr!");
+  assert.equal(normalizeEnglishTinyAsrTranscript("0 bear"), "0 birr");
+
+  // English number words across units, teens, tens, hyphenated compounds, and scales
+  assert.equal(normalizeEnglishTinyAsrTranscript("zero bear"), "zero birr");
+  assert.equal(normalizeEnglishTinyAsrTranscript("one bare"), "one birr");
+  assert.equal(normalizeEnglishTinyAsrTranscript("twelve bear."), "twelve birr.");
+  assert.equal(normalizeEnglishTinyAsrTranscript("nineteen bare?"), "nineteen birr?");
+  assert.equal(normalizeEnglishTinyAsrTranscript("forty bear"), "forty birr");
+  assert.equal(normalizeEnglishTinyAsrTranscript("ninety bare"), "ninety birr");
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("twenty-five bear,"),
+    "twenty-five birr,",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("two hundred and fifty bare."),
+    "two hundred and fifty birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("three thousand bear"),
+    "three thousand birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("one million bare"),
+    "one million birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("two billion bear"),
+    "two billion birr",
+  );
+
+  // Multiple replacements and trailing punctuation preserved
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript(
+      "Sold for 200 bear, and bought sugar for 800 bare?",
+    ),
+    "Sold for 200 birr, and bought sugar for 800 birr?",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("(Paid 500 bear); balance 100 bare!"),
+    "(Paid 500 birr); balance 100 birr!",
+  );
+
+  // Case-insensitive matching
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold apples for 200 BEAR."),
+    "Sold apples for 200 birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Bought sugar for Two Hundred Bare."),
+    "Bought sugar for Two Hundred birr.",
+  );
+
+  // Idempotent on already-normalized or empty text
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold five apples for two hundred birr."),
+    "Sold five apples for two hundred birr.",
+  );
+  assert.equal(normalizeEnglishTinyAsrTranscript(""), "");
+});
+
+test("normalizeEnglishTinyAsrTranscript replaces singular beer only in price phrases", () => {
+  // Positive price phrases
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold five apples for 200 beer."),
+    "Sold five apples for 200 birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold apples for two hundred beer."),
+    "Sold apples for two hundred birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript(
+      "Bought sugar for two hundred and fifty beer?",
+    ),
+    "Bought sugar for two hundred and fifty birr?",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold coffee for 1,500 beer"),
+    "Sold coffee for 1,500 birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold tea for 25.5 beer"),
+    "Sold tea for 25.5 birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold for twenty-five beer"),
+    "Sold for twenty-five birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold for a hundred beer"),
+    "Sold for a hundred birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold for about 300 beer"),
+    "Sold for about 300 birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold 5 apples at 40 beer each"),
+    "Sold 5 apples at 40 birr each",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Inventory worth 1,500 beer."),
+    "Inventory worth 1,500 birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sugar cost 800 beer."),
+    "Sugar cost 800 birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sugar costs 800 beer?"),
+    "Sugar costs 800 birr?",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("It cost me 200 beer."),
+    "It cost me 200 birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Paid 500 beer for rent."),
+    "Paid 500 birr for rent.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Spent 250 beer on transport"),
+    "Spent 250 birr on transport",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Abebe owes me 1,000 beer"),
+    "Abebe owes me 1,000 birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Charged 150 beer"),
+    "Charged 150 birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Total of 800 beer"),
+    "Total of 800 birr",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("FOR 200 BEER!"),
+    "FOR 200 birr!",
+  );
+
+  // Beverage item + price phrase in the same sentence: item kept, price normalized
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Bought 2 beer for 200 beer."),
+    "Bought 2 beer for 200 birr.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold 5 beers for 500 beer."),
+    "Sold 5 beers for 500 birr.",
+  );
+
+  // Real beverage items and non-price uses stay untouched
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold 5 beers"),
+    "Sold 5 beers",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Bought 2 beer"),
+    "Bought 2 beer",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold 2 beer"),
+    "Sold 2 beer",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Paid for a beer"),
+    "Paid for a beer",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Looking for 10 beers"),
+    "Looking for 10 beers",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Bought a crate of 24 beer"),
+    "Bought a crate of 24 beer",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Have 3 beer left"),
+    "Have 3 beer left",
+  );
+});
+
+test("normalizeEnglishTinyAsrTranscript respects whole-word boundaries and preserves non-number phrases", () => {
+  // Non-number uses
+  assert.equal(normalizeEnglishTinyAsrTranscript("teddy bear"), "teddy bear");
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Sold a teddy bear"),
+    "Sold a teddy bear",
+  );
+  assert.equal(normalizeEnglishTinyAsrTranscript("bare hands"), "bare hands");
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("with bare hands"),
+    "with bare hands",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("bare minimum"),
+    "bare minimum",
+  );
+
+  // Whole-word protection on target words (plurals, suffixes, possessives, compounds)
+  assert.equal(normalizeEnglishTinyAsrTranscript("200 bears"), "200 bears");
+  assert.equal(normalizeEnglishTinyAsrTranscript("200 bearings"), "200 bearings");
+  assert.equal(normalizeEnglishTinyAsrTranscript("200 bearded"), "200 bearded");
+  assert.equal(normalizeEnglishTinyAsrTranscript("200 barely"), "200 barely");
+  assert.equal(normalizeEnglishTinyAsrTranscript("200 barefoot"), "200 barefoot");
+  assert.equal(normalizeEnglishTinyAsrTranscript("200 bear's"), "200 bear's");
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("200 bear-shaped"),
+    "200 bear-shaped",
+  );
+  assert.equal(normalizeEnglishTinyAsrTranscript("200bear"), "200bear");
+  assert.equal(normalizeEnglishTinyAsrTranscript("for 200 beers"), "for 200 beers");
+  assert.equal(normalizeEnglishTinyAsrTranscript("for 200 beery"), "for 200 beery");
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("for 200 beer-bottles"),
+    "for 200 beer-bottles",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("for 200 beer's"),
+    "for 200 beer's",
+  );
+
+  // Whole-word protection on preceding number words and price cues
+  assert.equal(normalizeEnglishTinyAsrTranscript("someone bear"), "someone bear");
+  assert.equal(normalizeEnglishTinyAsrTranscript("everyone bare"), "everyone bare");
+  assert.equal(normalizeEnglishTinyAsrTranscript("stone bear"), "stone bear");
+  assert.equal(normalizeEnglishTinyAsrTranscript("often bare"), "often bare");
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("all-in-one bear"),
+    "all-in-one bear",
+  );
+  assert.equal(normalizeEnglishTinyAsrTranscript("model5 bear"), "model5 bear");
+  assert.equal(normalizeEnglishTinyAsrTranscript("before 2 beer"), "before 2 beer");
+  assert.equal(normalizeEnglishTinyAsrTranscript("what 2 beer"), "what 2 beer");
+  assert.equal(normalizeEnglishTinyAsrTranscript("that 2 beer"), "that 2 beer");
+
+  // Do not cross sentence punctuation
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("I have 200. Bear with me."),
+    "I have 200. Bear with me.",
+  );
+  assert.equal(
+    normalizeEnglishTinyAsrTranscript("Paid for 200. Beer is cold."),
+    "Paid for 200. Beer is cold.",
+  );
+});
+
+test("normalizeTinyAsrTranscript and normalizeTinyAsrTranscriptState apply only to English and leave Amharic untouched", () => {
+  assert.equal(
+    normalizeTinyAsrTranscript("Sold five apples for two hundred bear.", "en"),
+    "Sold five apples for two hundred birr.",
+  );
+  assert.equal(
+    normalizeTinyAsrTranscript("Bought sugar for 800 bare.", "en-US"),
+    "Bought sugar for 800 birr.",
+  );
+
+  // Amharic transcripts remain completely untouched (both Ge'ez and any mixed tokens)
+  assert.equal(
+    normalizeTinyAsrTranscript("አምስት ኪሎ ስኳር በአምስት ብር ሸትኩ.", "am"),
+    "አምስት ኪሎ ስኳር በአምስት ብር ሸትኩ.",
+  );
+  assert.equal(
+    normalizeTinyAsrTranscript("ዛሬ ስንት ሸትኩ.", "am-ET"),
+    "ዛሬ ስንት ሸትኩ.",
+  );
+  assert.equal(
+    normalizeTinyAsrTranscript("Sold for 200 bear and 800 bare and for 50 beer", "am"),
+    "Sold for 200 bear and 800 bare and for 50 beer",
+  );
+
+  // Streaming state preserves cross-boundary context between committed and provisional words
+  const streamingEn = applyTinyAsrEvents(createEmptyTranscriptState(), [
+    {
+      type: "partial",
+      open: [
+        { text: "Sold" },
+        { text: "five" },
+        { text: "apples" },
+        { text: "for" },
+        { text: "two" },
+        { text: "hundred" },
+      ],
+      tail: [{ text: "bear" }],
+    },
+  ]);
+  const normalizedEn = normalizeTinyAsrTranscriptState(streamingEn, "en");
+  assert.equal(normalizedEn.committedText, "Sold five apples for two hundred");
+  assert.equal(normalizedEn.provisionalText, "birr");
+  assert.equal(normalizedEn.fullText, "Sold five apples for two hundred birr");
+
+  const streamingPriceBeer = applyTinyAsrEvents(createEmptyTranscriptState(), [
+    {
+      type: "partial",
+      open: [{ text: "Bought" }, { text: "sugar" }, { text: "for" }, { text: "200" }],
+      tail: [{ text: "beer" }, { text: ".", join: true }],
+    },
+  ]);
+  const normalizedBeer = normalizeTinyAsrTranscriptState(streamingPriceBeer, "en");
+  assert.equal(normalizedBeer.committedText, "Bought sugar for 200");
+  assert.equal(normalizedBeer.provisionalText, "birr.");
+  assert.equal(normalizedBeer.fullText, "Bought sugar for 200 birr.");
+
+  // Amharic streaming state is returned untouched
+  const streamingAm = applyTinyAsrEvents(createEmptyTranscriptState(), [
+    {
+      type: "partial",
+      open: [{ text: "በ200" }, { text: "bear" }],
+      tail: [{ text: "ሸጥኩ" }],
+    },
+  ]);
+  const normalizedAm = normalizeTinyAsrTranscriptState(streamingAm, "am");
+  assert.strictEqual(normalizedAm, streamingAm);
+});
+
+test("TinyAsrClient normalizes live and finalized English transcripts while leaving Amharic untouched", async () => {
+  const origWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+
+  type WorkerMsg = { type: string; id?: number; events?: unknown[] };
+  const workerHolder: { emitEvents: ((events: unknown[]) => void) | null } = {
+    emitEvents: null,
+  };
+
+  class FakeWorker {
+    onmessage: ((ev: { data: WorkerMsg }) => void) | null = null;
+    onerror: ((ev: ErrorEvent) => void) | null = null;
+
+    constructor() {
+      workerHolder.emitEvents = (events: unknown[]) => {
+        this.onmessage?.({ data: { type: "events", events } });
+      };
+    }
+
+    postMessage(msg: { type: string; id?: number }) {
+      queueMicrotask(() => {
+        this.onmessage?.({ data: { type: "ok", id: msg.id } });
+      });
+    }
+
+    terminate() {}
+  }
+
+  Object.defineProperty(globalThis, "Worker", {
+    configurable: true,
+    value: FakeWorker,
+  });
+
+  try {
+    const client = new TinyAsrClient();
+
+    // English session: live updates and finishSession both normalize misheard birr
+    const enLiveStates: Array<{ committed: string; provisional: string; full: string }> =
+      [];
+    await client.startSession("en", (state) => {
+      enLiveStates.push({
+        committed: state.committedText,
+        provisional: state.provisionalText,
+        full: state.fullText,
+      });
+    });
+
+    assert.ok(workerHolder.emitEvents);
+    workerHolder.emitEvents([
+      {
+        type: "partial",
+        open: [{ text: "Sold" }, { text: "apples" }, { text: "for" }, { text: "200" }],
+        tail: [{ text: "bear" }],
+      },
+    ]);
+    workerHolder.emitEvents([
+      {
+        type: "replace",
+        words: [
+          { text: "Sold" },
+          { text: "apples" },
+          { text: "for" },
+          { text: "200" },
+          { text: "beer" },
+          { text: ".", join: true },
+        ],
+      },
+    ]);
+
+    assert.deepEqual(enLiveStates, [
+      {
+        committed: "Sold apples for 200",
+        provisional: "birr",
+        full: "Sold apples for 200 birr",
+      },
+      {
+        committed: "Sold apples for 200 birr.",
+        provisional: "",
+        full: "Sold apples for 200 birr.",
+      },
+    ]);
+
+    const enFinal = await client.finishSession();
+    assert.equal(enFinal.fullText, "Sold apples for 200 birr.");
+
+    // Amharic session: live updates and finishSession stay untouched
+    const amLiveTexts: string[] = [];
+    await client.startSession("am", (state) => {
+      amLiveTexts.push(state.fullText);
+    });
+
+    workerHolder.emitEvents([
+      {
+        type: "replace",
+        words: [
+          { text: "አምስት" },
+          { text: "ኪሎ" },
+          { text: "ስኳር" },
+          { text: "200" },
+          { text: "bear" },
+          { text: ".", join: true },
+        ],
+      },
+    ]);
+
+    assert.deepEqual(amLiveTexts, ["አምስት ኪሎ ስኳር 200 bear."]);
+    const amFinal = await client.finishSession();
+    assert.equal(amFinal.fullText, "አምስት ኪሎ ስኳር 200 bear.");
+
+    client.resetWorker();
+  } finally {
+    if (origWorker) {
+      Object.defineProperty(globalThis, "Worker", origWorker);
+    } else {
+      delete (globalThis as Record<string, unknown>).Worker;
     }
   }
 });

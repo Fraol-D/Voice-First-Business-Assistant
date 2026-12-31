@@ -11,6 +11,7 @@ import {
   type TinyAsrStreamEvent,
   type TinyAsrTranscriptState,
 } from "./models";
+import { normalizeTinyAsrTranscriptState } from "./normalize";
 import {
   TinyAsrCacheError,
   canonicalCacheKey,
@@ -88,6 +89,7 @@ export class TinyAsrClient {
   private nextReqId = 1;
   private pending = new Map<number, PendingRequest>();
 
+  private activeLocale: TinyAsrLocale = "en";
   private transcriptState: TinyAsrTranscriptState = createEmptyTranscriptState();
   private onTranscriptListener: ((state: TinyAsrTranscriptState) => void) | null = null;
   private activeThreads = 1;
@@ -127,7 +129,9 @@ export class TinyAsrClient {
 
       if (msg.type === "events" && Array.isArray(msg.events)) {
         this.transcriptState = applyTinyAsrEvents(this.transcriptState, msg.events);
-        this.onTranscriptListener?.(this.transcriptState);
+        this.onTranscriptListener?.(
+          normalizeTinyAsrTranscriptState(this.transcriptState, this.activeLocale),
+        );
         return;
       }
 
@@ -390,6 +394,7 @@ export class TinyAsrClient {
     onTranscript?: (state: TinyAsrTranscriptState) => void,
   ): Promise<void> {
     const modelSpec = getTinyAsrModelForLocale(locale);
+    this.activeLocale = modelSpec.locale;
     this.transcriptState = createEmptyTranscriptState();
     this.onTranscriptListener = onTranscript ?? null;
 
@@ -409,11 +414,14 @@ export class TinyAsrClient {
 
   async finishSession(): Promise<TinyAsrTranscriptState> {
     if (!this.worker || !this.workerInitialized) {
-      return this.transcriptState;
+      return normalizeTinyAsrTranscriptState(this.transcriptState, this.activeLocale);
     }
 
     await this.postRequest({ type: "stop" });
-    const finalState = this.transcriptState;
+    const finalState = normalizeTinyAsrTranscriptState(
+      this.transcriptState,
+      this.activeLocale,
+    );
     this.onTranscriptListener = null;
     return finalState;
   }

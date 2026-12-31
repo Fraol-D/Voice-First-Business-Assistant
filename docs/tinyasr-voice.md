@@ -22,7 +22,8 @@ Dedicated Web Worker (public/tinyasr/tinyasr-worker.js)
   ├── Streams tinyasr_session_push() → live partial / committed transcript updates
   └── On Stop → flushes worklet + tinyasr_session_finish() → finalized transcript
   │
-  ▼
+  ▼  English-only deterministic normalization (src/lib/voice/tinyasr/normalize.ts)
+     (normalizes misheard "birr" for live preview & #chat-input; Amharic untouched)
 AssistantWorkspace (#chat-input review/edit → Send → submitText → /interpret)
 ```
 
@@ -36,9 +37,10 @@ AssistantWorkspace (#chat-input review/edit → Send → submitText → /interpr
   - `NOTICE` — Apache-2.0 attribution and upstream provenance
 - **TypeScript Client & Hook (`src/lib/voice/tinyasr/`):**
   - `models.ts` — locale-to-model manifest, URL resolution, feature detection, event/word formatting
+  - `normalize.ts` — deterministic English post-transcription normalizer for misheard `"birr"` (English-only; Amharic and manually typed text untouched)
   - `cache.ts` — Cache API + IndexedDB persistent model storage, streaming download with byte progress, gzip decompression
   - `audio.ts` — 16 kHz PCM resampler, `AudioWorklet` + `ScriptProcessorNode` capture, silent-mic recovery
-  - `client.ts` — managed worker client, language switching, session streaming, worker crash recovery
+  - `client.ts` — managed worker client, language switching, session streaming, worker crash recovery, and transcript normalization on live/finalized output
   - `use-tinyasr-voice.ts` — React state machine (`idle`, `downloading`, `loading`, `requesting`, `recording`, `transcribing`, `error`)
 - **UI & Routing:**
   - `src/components/voice/tinyasr-voice-button.tsx` — mic button + progress/live transcript/error popover
@@ -106,9 +108,11 @@ Verified end-to-end in real Chromium via Playwright against the production Next.
   3. Guard `AudioContext.resume()` with a 1,500 ms timeout so virtual audio environments cannot hang startup.
   4. Cache `/tinyasr/tinyasr-worker.js` and `/tinyasr/pcm-worklet.js` in persistent browser storage (`Cache API` / `IndexedDB`) alongside `tinyasr.wasm`, `silero_vad.onnx.gz`, and the language models, booting the worker from a local `blob:` URL when cached so reloaded/cold-tab offline sessions require zero network fetches.
 
-### Verbatim Speech Recognition Results (Real TinyASR WASM)
+### Verbatim Speech Recognition Results (Real TinyASR WASM — Raw Model Output)
 
-| Clip | Locale | Trigger | Cache State | Prep Time | Finalize Time | Spoken Input (Expected) | Exact Verbatim `#chat-input` Output |
+The table below preserves the **raw verbatim output emitted by the TinyASR WASM model** before Meri's English post-transcription normalization step.
+
+| Clip | Locale | Trigger | Cache State | Prep Time | Finalize Time | Spoken Input (Expected) | Raw Model Output (Verbatim) |
 | :--- | :--- | :--- | :--- | ---: | ---: | :--- | :--- |
 | `en_1_apples.wav` (4.59s) | `en` | Mic button | Cold download (VAD + EN) | 26,762 ms | 2,712 ms | `Sold five apples for two hundred birr` | `Sold five apples for two hundred bear.` |
 | `en_2_sugar.wav` (5.02s) | `en` | Mic button | Cached | 3,496 ms | 3,521 ms | `Bought ten kilos of sugar for eight hundred birr` | `Bought ten kilos of sugar for 800 bare.` |
@@ -116,6 +120,17 @@ Verified end-to-end in real Chromium via Playwright against the production Next.
 | `en_2_sugar.wav` (5.02s) | `en` | Hero `VoiceOrb` | Cached | 3,584 ms | 2,200 ms | `Bought ten kilos of sugar for eight hundred birr` | `Bought ten kilos of sugar for eight hundred bear.` |
 | `am_1_sugar.wav` (4.74s) | `am` | Mic button | Cold download (AM) | 28,884 ms | 3,179 ms | `አምስት ኪሎ ስኳር በአምስት መቶ ብር ሸጥኩ` | `አምስት ኪሎ ስኳር በአምስት ብር ሸትኩ.` |
 | `am_2_today.wav` (3.51s) | `am` | Mic button | Cached | 3,880 ms | 3,365 ms | `ዛሬ ስንት ሸጥኩ` | `ዛሬ ስንት ሸትኩ.` |
+
+### Deterministic English Post-Transcription Normalization (`birr`)
+- Because the general English model (`en-ru-uk.tzf.gz`) frequently emits `"bear"`, `"bare"`, or `"beer"` for `"birr"`, `TinyAsrClient` applies a deterministic client-side normalizer (`src/lib/voice/tinyasr/normalize.ts`) **only when the active TinyASR locale is English**, on both live preview updates and finalized transcripts (covering both the composer mic button and the hero `VoiceOrb`):
+  - Replaces whole-word `bear` / `bare` (case-insensitive, preserving trailing punctuation) with `birr` when immediately preceded by digits (`200`, `800`, `1,500`, `25.5`) or English number words (`two hundred`, `twenty-five`, etc.).
+  - Replaces singular whole-word `beer` with `birr` **only** inside explicit price phrases (`for <number>`, `at <number>`, `worth <number>`, `cost(s) <number>`, `paid <number>`, etc.), leaving beverage quantities such as `"Sold 5 beers"` or `"Bought 2 beer"` unchanged.
+  - Leaves non-number uses (`"teddy bear"`, `"bare hands"`), Amharic transcripts, and text typed manually into `#chat-input` untouched.
+- Normalized `#chat-input` text for the raw English clips above:
+  - `Sold five apples for two hundred bear.` → `Sold five apples for two hundred birr.`
+  - `Bought ten kilos of sugar for 800 bare.` → `Bought ten kilos of sugar for 800 birr.`
+  - `Bought ten kilos of sugar for eight hundred bear.` → `Bought ten kilos of sugar for eight hundred birr.`
+  - Amharic transcripts (`am_1_sugar.wav`, `am_2_today.wav`) are passed through untouched.
 
 *Notes:*
 - Hero `VoiceOrb` (`#voice-orb-container button`) triggered real TinyASR capture, transitioned `aria-label` to `"Stop speaking"` during recording, and populated `#chat-input` with the finalized transcript on stop.
@@ -147,7 +162,7 @@ Verified end-to-end in real Chromium via Playwright against the production Next.
 - **Plain-text regression:** Typing `How much did I sell today?` and clicking `#send-button` posted `{"text": "How much did I sell today?", "language": "en"}` to `/interpret` and rendered the response card in `#assistant-feed` normally.
 
 ### Honest Limitations
-- **Ethiopian domain vocabulary in English (`birr`):** The general English model (`en-ru-uk.tzf.gz`) consistently misheard `"birr"` as `"bear"` or `"bare"`, and occasionally varies between spoken words (`eight hundred`) and digits (`800`). Users should review/edit `#chat-input` before tapping Send.
+- **Ethiopian domain vocabulary in English (`birr`):** The raw English model (`en-ru-uk.tzf.gz`) consistently mishears `"birr"` as `"bear"` or `"bare"` (or `"beer"` in price phrases) and occasionally varies between spoken words (`eight hundred`) and digits (`800`). Meri's deterministic English normalizer (`src/lib/voice/tinyasr/normalize.ts`) corrects number-preceded `"bear"`/`"bare"` and price-phrase `"beer"` to `"birr"` before display, though users should still review/edit `#chat-input` before tapping Send for other domain words or number formatting.
 - **Amharic accuracy & number sensitivity:** The Amharic model (`am.tzf.gz`) captured core intent in Ge'ez script, but dropped `"መቶ"` ("hundred") in `am_1_sugar.wav` (`በአምስት መቶ ብር` → `በአምስት ብር`, a critical 500 vs 5 discrepancy), softened ejective `ጥ` to `ት` (`ሸጥኩ` → `ሸትኩ`), and emitted ASCII `.` instead of `።`. Reviewing numbers in `#chat-input` before submitting is essential for financial records.
 - **Offline scope:** On-device STT works 100% offline once a language's model + runtime are cached, and the page must already be loaded (Meri does not yet precache the Next.js app shell with a full offline Service Worker). Submitting interpreted commands to `/interpret` and `/api/v1/events` still requires network connectivity.
 - **First-use download & permission check timing:** First voice activation per language downloads ~35–39 MB over HTTPS (~26–29 s on test connection). Because models are ensured before requesting microphone access, a first-time user who already blocked microphone permissions will wait for the model fetch before seeing the permission error.
